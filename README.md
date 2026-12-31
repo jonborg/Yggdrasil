@@ -29,9 +29,11 @@ python launcher.py
 ```
 
 Yggdrasil starts a local-only web server and opens the site in your default
-browser. Its data is kept in `%LOCALAPPDATA%\Yggdrasil` on Windows. Set
-`YGGDRASIL_DATA_DIR` to use a different local folder (useful for testing or
-moving the data folder).
+browser, and prints the main page URL. Only one launcher instance runs at a
+time; a second launch prints the URL of the running instance when available,
+without opening another browser window. Its data is kept in
+`%LOCALAPPDATA%\Yggdrasil` on Windows. Set `YGGDRASIL_DATA_DIR` to use a
+different local folder (useful for testing or moving the data folder).
 
 ## Windows installer
 

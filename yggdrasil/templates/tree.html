@@ -28,7 +28,7 @@
           <a class="generation-person" href="{{ url_for('main.person_detail', person_id=member.id) }}">
             <strong>{{ member.full_name }}</strong>
             <span class="muted">
-              {% if member.birth_date %}{{ member.birth_date }}{% endif %}
+              {% if member.birth_date %}{{ member.birth_date|display_date }}{% endif %}
               {% if member.birth_place %}{% if member.birth_date %} · {% endif %}{{ member.birth_place }}{% endif %}
             </span>
           </a>
