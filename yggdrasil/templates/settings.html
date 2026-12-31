@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Backup &amp; restore | Yggdrasil{% endblock %}
+{% block content %}
+<section class="page-heading">
+  <div>
+    <p class="eyebrow">KEEP YOUR TREE SAFE</p>
+    <h1>Backup &amp; restore</h1>
+    <p class="muted">Backups include the family tree, profile photos, and documents.</p>
+  </div>
+</section>
+<div class="settings-grid">
+  <section class="panel">
+    <h2>Save a backup</h2>
+    <p>Download a single backup file and keep a copy somewhere safe. The backup stays on your computer unless you choose to move it.</p>
+    <form method="post" action="{{ url_for('main.download_backup') }}">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <button class="button button-primary" type="submit">Download backup</button>
+    </form>
+  </section>
+  <section class="panel">
+    <h2>Restore a backup</h2>
+    <p>Restoring replaces the current family tree and attachments. Yggdrasil checks the backup before asking you to confirm.</p>
+    <form method="post" action="{{ url_for('main.preview_restore') }}" enctype="multipart/form-data" class="stack-form">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <label>Backup file <input type="file" name="backup_file" accept=".zip" required></label>
+      <button class="button" type="submit">Review backup</button>
+    </form>
+  </section>
+</div>
+<section class="privacy-note">
+  <h2>Where your data lives</h2>
+  <p>Your database and copied attachments stay in Yggdrasil's local application-data folder. Nothing is uploaded to a cloud service.</p>
+</section>
+<section class="panel">
+  <h2>Close Yggdrasil</h2>
+  <p>When you are finished, stop the local app here. This closes Yggdrasil in the browser too.</p>
+  <form method="post" action="{{ url_for('main.shutdown') }}">
+    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+    <button class="button" type="submit">Close Yggdrasil</button>
+  </form>
+</section>
+{% endblock %}
