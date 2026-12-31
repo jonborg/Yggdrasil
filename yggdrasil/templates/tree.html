@@ -1,31 +1,33 @@
 {% extends "base.html" %}
-{% block title %}Ancestors of {{ person.full_name }} | Yggdrasil{% endblock %}
+{% block title %}{{ "Ancestors" if direction == "ancestors" else "Descendants" }} of {{ person.full_name }} | Yggdrasil{% endblock %}
 {% block content %}
-<p class="breadcrumb"><a href="{{ url_for('main.person_detail', person_id=person.id) }}">{{ person.full_name }}</a> / Ancestors</p>
+<p class="breadcrumb"><a href="{{ url_for('main.person_detail', person_id=person.id) }}">{{ person.full_name }}</a> / Generation list</p>
 <section class="page-heading">
   <div>
     <p class="eyebrow">FAMILY TREE</p>
-    <h1>Ancestors of {{ person.full_name }}</h1>
-    <p class="muted">Each row is one generation above {{ person.first_name }}.</p>
+    <h1>{{ "Ancestors" if direction == "ancestors" else "Descendants" }} of {{ person.full_name }}</h1>
+    <p class="muted">Each row is one generation {% if direction == "ancestors" %}above{% else %}below{% endif %} {{ person.first_name }}. Siblings and partners are shown in the first generation.</p>
   </div>
-  <form method="get" class="inline-form">
+  <form method="get" class="inline-form chart-controls">
+    <input type="hidden" name="direction" value="{{ direction }}">
+    <input type="hidden" name="view" value="list">
     <label>Generations
       <select name="generations">
-        {% for count in [5, 10, 15, 20, 25, 30] %}
+        {% for count in range(1, 31) %}
           <option value="{{ count }}" {% if generation_limit == count %}selected{% endif %}>{{ count }}</option>
         {% endfor %}
       </select>
     </label>
-    <button class="button" type="submit">Show</button>
   </form>
 </section>
+<p><a class="button" href="{{ url_for('main.ancestor_tree', person_id=person.id, direction=direction, generations=generation_limit) }}">View pedigree chart</a></p>
 <div class="generation-list">
   {% for generation in generations %}
     <section class="generation panel">
       <h2>{{ loop.index }}{% if loop.index % 100 not in [11, 12, 13] and loop.index % 10 == 1 %}st{% elif loop.index % 100 not in [11, 12, 13] and loop.index % 10 == 2 %}nd{% elif loop.index % 100 not in [11, 12, 13] and loop.index % 10 == 3 %}rd{% else %}th{% endif %} generation <span class="muted">({{ generation|length }})</span></h2>
       <div class="generation-people">
         {% for member in generation %}
-          <a class="generation-person" href="{{ url_for('main.person_detail', person_id=member.id) }}">
+          <a class="generation-person" aria-label="View {{ member.full_name }} in the {{ 'ancestor' if direction == 'ancestors' else 'descendant' }} generation list" href="{{ url_for('main.ancestor_tree', person_id=member.id, direction=direction, generations=generation_limit, view='list') }}">
             <strong>{{ member.full_name }}</strong>
             <span class="muted">
               {% if member.birth_date %}{{ member.birth_date|display_date }}{% endif %}
@@ -37,4 +39,7 @@
     </section>
   {% endfor %}
 </div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='pedigree-chart.js') }}" defer></script>
 {% endblock %}

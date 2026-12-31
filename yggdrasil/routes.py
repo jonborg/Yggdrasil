@@ -3,6 +3,7 @@ import json
 import re
 import shutil
 import sqlite3
+import unicodedata
 import uuid
 import zipfile
 from datetime import date
@@ -188,6 +189,26 @@ def _sort_people_by_birth_date(people, descending=False):
     return [person for _, person in dated] + undated
 
 
+def _tree_generations(person, direction, generation_limit):
+    generations = [[person]]
+    visited = {person.id}
+    frontier = [person]
+    while frontier and len(generations) < generation_limit:
+        next_generation = []
+        for member in frontier:
+            relatives = member.parents if direction == "ancestors" else member.children
+            for relative in relatives:
+                if relative.id not in visited:
+                    visited.add(relative.id)
+                    next_generation.append(relative)
+        if not next_generation:
+            break
+        next_generation.sort(key=lambda member: member.full_name.casefold())
+        generations.append(next_generation)
+        frontier = next_generation
+    return generations
+
+
 def _would_create_parent_cycle(parent, child):
     pending = [child]
     visited = set()
@@ -256,6 +277,14 @@ def _validate_upload(upload, category):
     return safe_name, content_type, content
 
 
+def _normalize_person_search(value):
+    return "".join(
+        character
+        for character in unicodedata.normalize("NFKD", value).casefold()
+        if character.isalnum()
+    )
+
+
 @bp.get("/")
 def home():
     search = (request.args.get("q") or "").strip()
@@ -272,22 +301,27 @@ def home():
     if page < 1:
         abort(400, "Choose a valid page.")
 
-    query = Person.query
+    people = Person.query.all()
     if search:
-        like = f"%{search}%"
-        query = query.filter(
-            or_(
-                Person.first_name.ilike(like),
-                Person.middle_name.ilike(like),
-                Person.last_name.ilike(like),
+        normalized_search = _normalize_person_search(search)
+        people = [
+            person
+            for person in people
+            if normalized_search
+            and any(
+                normalized_search in _normalize_person_search(name_part)
+                for name_part in (
+                    person.first_name,
+                    person.middle_name,
+                    person.last_name,
+                )
             )
-        )
-    matching_total = query.count()
+        ]
+    matching_total = len(people)
     pages = max(1, (matching_total + PEOPLE_PER_PAGE - 1) // PEOPLE_PER_PAGE)
     if page > pages:
         abort(404, "Page does not exist.")
 
-    people = query.all()
     if sort_by == "name":
         people.sort(
             key=lambda person: person.full_name.casefold(),
@@ -465,6 +499,9 @@ def delete_person(person_id):
 @bp.get("/people/<int:person_id>/tree")
 def ancestor_tree(person_id):
     person = db.get_or_404(Person, person_id)
+    direction = request.args.get("direction", "ancestors")
+    if direction not in {"ancestors", "descendants"}:
+        abort(400, "Choose ancestors or descendants.")
     try:
         generation_limit = int(request.args.get("generations", "5"))
     except ValueError:
@@ -472,25 +509,93 @@ def ancestor_tree(person_id):
     if not 1 <= generation_limit <= 30:
         abort(400, "Choose between 1 and 30 generations.")
 
-    generations = [[person]]
-    visited = {person.id}
-    frontier = [person]
-    while frontier and len(generations) < generation_limit:
-        next_generation = []
-        for member in frontier:
-            for parent in member.parents:
-                if parent.id not in visited:
-                    visited.add(parent.id)
-                    next_generation.append(parent)
-        if not next_generation:
-            break
-        generations.append(next_generation)
-        frontier = next_generation
+    generations = _tree_generations(person, direction, generation_limit)
+    included_ids = {member.id for generation in generations for member in generation}
+    partners = _all_partners(person)
+    partner_ids = {partner.id for partner in partners}
+    siblings = sorted(
+        {
+            sibling.id: sibling
+            for parent in person.parents
+            for sibling in parent.children
+            if sibling.id != person.id
+            and sibling.id not in included_ids
+            and sibling.id not in partner_ids
+        }.values(),
+        key=lambda member: member.full_name.casefold(),
+    )
+    partners_to_add = [
+        partner for partner in partners if partner.id not in included_ids
+    ]
+    generations[0] = [person, *siblings, *partners_to_add]
+
+    if request.args.get("view") == "list":
+        return render_template(
+            "tree.html",
+            person=person,
+            generations=generations,
+            generation_limit=generation_limit,
+            direction=direction,
+        )
+
+    chart_members = {
+        member.id: (member, generation_index)
+        for generation_index, generation in enumerate(generations)
+        for member in generation
+    }
+    chart_member_ids = set(chart_members)
+    parent_edges = sorted(
+        {
+            (parent.id, member.id)
+            for member, _ in chart_members.values()
+            for parent in member.parents
+            if parent.id in chart_member_ids
+        }
+    )
+    partner_edges = sorted(
+        {
+            tuple(sorted((member.id, partner.id)))
+            for member, _ in chart_members.values()
+            for partner in member.partners + member.partnered_by
+            if partner.id in chart_member_ids
+        }
+    )
+    chart_data = {
+        "direction": direction,
+        "generationLimit": generation_limit,
+        "generations": [
+            [member.id for member in generation] for generation in generations
+        ],
+        "rootId": person.id,
+        "siblings": [sibling.id for sibling in siblings],
+        "partners": sorted(partner_ids),
+        "nodes": [
+            {
+                "id": member.id,
+                "name": member.full_name,
+                "birth": display_date(member.birth_date) if member.birth_date else "",
+                "death": display_date(member.death_date) if member.death_date else "",
+                "photoUrl": (
+                    url_for(
+                        "main.get_attachment",
+                        attachment_id=member.profile_image.id,
+                    )
+                    if member.profile_image
+                    else ""
+                ),
+                "generation": generation_index,
+            }
+            for member, generation_index in chart_members.values()
+        ],
+        "parentEdges": [list(edge) for edge in parent_edges],
+        "partnerEdges": [list(edge) for edge in partner_edges],
+    }
     return render_template(
-        "tree.html",
+        "pedigree_chart.html",
         person=person,
-        generations=generations,
         generation_limit=generation_limit,
+        direction=direction,
+        chart_data=chart_data,
     )
 
 

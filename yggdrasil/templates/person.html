@@ -16,7 +16,10 @@
       {% if person.birth_place %}{% if person.birth_date %} · {% endif %}{{ person.birth_place }}{% endif %}
       {% if person.death_date %}<br>Died {{ person.death_date|display_date }}{% endif %}
     </p>
-    <a class="button button-primary" href="{{ url_for('main.ancestor_tree', person_id=person.id) }}">View ancestors</a>
+    <div class="action-row">
+      <a class="button button-primary" href="{{ url_for('main.ancestor_tree', person_id=person.id) }}">View pedigree chart</a>
+      <a class="button button-primary" href="{{ url_for('main.ancestor_tree', person_id=person.id, view='list') }}">View generation list</a>
+    </div>
   </div>
 </section>
 
