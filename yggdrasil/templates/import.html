@@ -38,13 +38,13 @@
             {% for person in people %}
               <tr>
                 <td><strong>{{ person.first_name }} {{ person.middle_name }} {{ person.last_name }}</strong><br><span class="muted">{{ person.sex }}</span></td>
-                <td>{{ person.birth_date }}{% if person.birth_place %}<br>{{ person.birth_place }}{% endif %}</td>
+                <td>{{ person.birth_date|display_date }}{% if person.birth_place %}<br>{{ person.birth_place }}{% endif %}</td>
                 <td>
                   <label class="sr-only" for="map-{{ loop.index }}">Match for {{ person.first_name }} {{ person.last_name }}</label>
                   <select id="map-{{ loop.index }}" name="map_{{ person.external_id }}">
                     <option value="new" {% if person.suggested == "new" %}selected{% endif %}>Add as a new person</option>
                     {% for match in person.matches %}
-                      <option value="{{ match.id }}" {% if person.suggested == match.id %}selected{% endif %}>Match {{ match.full_name }}{% if match.birth_date %} ({{ match.birth_date }}){% endif %}</option>
+                      <option value="{{ match.id }}" {% if person.suggested == match.id %}selected{% endif %}>Match {{ match.full_name }}{% if match.birth_date %} ({{ match.birth_date|display_date }}){% endif %}</option>
                     {% endfor %}
                   </select>
                 </td>

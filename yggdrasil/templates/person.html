@@ -12,9 +12,9 @@
     <p class="eyebrow">FAMILY MEMBER</p>
     <h1>{{ person.full_name }}</h1>
     <p class="muted">
-      {% if person.birth_date %}Born {{ person.birth_date }}{% endif %}
+      {% if person.birth_date %}Born {{ person.birth_date|display_date }}{% endif %}
       {% if person.birth_place %}{% if person.birth_date %} · {% endif %}{{ person.birth_place }}{% endif %}
-      {% if person.death_date %}<br>Died {{ person.death_date }}{% endif %}
+      {% if person.death_date %}<br>Died {{ person.death_date|display_date }}{% endif %}
     </p>
     <a class="button button-primary" href="{{ url_for('main.ancestor_tree', person_id=person.id) }}">View ancestors</a>
   </div>
@@ -28,9 +28,19 @@
     <label>Middle name <input name="middle_name" value="{{ person.middle_name }}" maxlength="120"></label>
     <label>Last name <input name="last_name" value="{{ person.last_name }}" maxlength="120"></label>
     <label>Sex <input name="sex" value="{{ person.sex }}" maxlength="20"></label>
-    <label>Birth date <input name="birth_date" value="{{ person.birth_date }}"></label>
+    {% set birth_date_input = person.birth_date|date_input %}
+    <label>Birth date <input type="date" name="birth_date" value="{{ birth_date_input }}"></label>
+    {% if person.birth_date and not birth_date_input %}
+      <p class="muted field-wide">Existing value "{{ person.birth_date|display_date }}" is preserved until replaced or cleared.</p>
+      <label class="checkbox-label field-wide"><input type="checkbox" name="clear_birth_date" value="yes"> Clear existing birth date</label>
+    {% endif %}
     <label>Birthplace <input name="birth_place" value="{{ person.birth_place }}"></label>
-    <label>Death date <input name="death_date" value="{{ person.death_date }}"></label>
+    {% set death_date_input = person.death_date|date_input %}
+    <label>Death date <input type="date" name="death_date" value="{{ death_date_input }}"></label>
+    {% if person.death_date and not death_date_input %}
+      <p class="muted field-wide">Existing value "{{ person.death_date|display_date }}" is preserved until replaced or cleared.</p>
+      <label class="checkbox-label field-wide"><input type="checkbox" name="clear_death_date" value="yes"> Clear existing death date</label>
+    {% endif %}
     <label>Place of death <input name="death_place" value="{{ person.death_place }}"></label>
     <label class="field-wide">Notes <textarea name="notes" rows="3">{{ person.notes }}</textarea></label>
     <button class="button button-primary" type="submit">Save details</button>
@@ -39,42 +49,52 @@
 
 <section class="panel">
   <h2>Family relationships</h2>
-  <div class="relative-columns">
-    <div>
-      <h3>Parents</h3>
-      {% for relative in person.parents %}
-        <div class="relation-item">
-          <a class="relative-link" href="{{ url_for('main.person_detail', person_id=relative.id) }}">{{ relative.full_name }}</a>
-          <form method="post" action="{{ url_for('main.remove_relationship', person_id=person.id) }}">
-            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="relative_id" value="{{ relative.id }}"><input type="hidden" name="kind" value="parent">
-            <button class="button button-quiet" type="submit" aria-label="Remove {{ relative.full_name }} as a parent">Remove</button>
-          </form>
-        </div>
-      {% else %}<p class="muted">No parents added yet.</p>{% endfor %}
+  <div class="relationship-rows">
+    <div class="relationship-row relationship-row-pair">
+      <div>
+        <h3>Parents</h3>
+        {% for relative in person.parents %}
+          <div class="relation-item">
+            <a class="relative-link" href="{{ url_for('main.person_detail', person_id=relative.id) }}">{{ relative.full_name }}</a>
+            <form method="post" action="{{ url_for('main.remove_relationship', person_id=person.id) }}">
+              <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="relative_id" value="{{ relative.id }}"><input type="hidden" name="kind" value="parent">
+              <button class="button button-quiet" type="submit" aria-label="Remove {{ relative.full_name }} as a parent">Remove</button>
+            </form>
+          </div>
+        {% else %}<p class="muted">No parents added yet.</p>{% endfor %}
+      </div>
+      <div>
+        <h3>Partners</h3>
+        {% for relative in partners %}
+          <div class="relation-item">
+            <a class="relative-link" href="{{ url_for('main.person_detail', person_id=relative.id) }}">{{ relative.full_name }}</a>
+            <form method="post" action="{{ url_for('main.remove_relationship', person_id=person.id) }}">
+              <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="relative_id" value="{{ relative.id }}"><input type="hidden" name="kind" value="partner">
+              <button class="button button-quiet" type="submit" aria-label="Remove {{ relative.full_name }} as a partner">Remove</button>
+            </form>
+          </div>
+        {% else %}<p class="muted">No partners added yet.</p>{% endfor %}
+      </div>
     </div>
-    <div>
-      <h3>Partners</h3>
-      {% for relative in partners %}
-        <div class="relation-item">
+    <div class="relationship-row relationship-row-pair">
+      <div>
+        <h3>Siblings</h3>
+        {% for relative in siblings %}
           <a class="relative-link" href="{{ url_for('main.person_detail', person_id=relative.id) }}">{{ relative.full_name }}</a>
-          <form method="post" action="{{ url_for('main.remove_relationship', person_id=person.id) }}">
-            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="relative_id" value="{{ relative.id }}"><input type="hidden" name="kind" value="partner">
-            <button class="button button-quiet" type="submit" aria-label="Remove {{ relative.full_name }} as a partner">Remove</button>
-          </form>
-        </div>
-      {% else %}<p class="muted">No partners added yet.</p>{% endfor %}
-    </div>
-    <div>
-      <h3>Children</h3>
-      {% for relative in person.children %}
-        <div class="relation-item">
-          <a class="relative-link" href="{{ url_for('main.person_detail', person_id=relative.id) }}">{{ relative.full_name }}</a>
-          <form method="post" action="{{ url_for('main.remove_relationship', person_id=person.id) }}">
-            <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="relative_id" value="{{ relative.id }}"><input type="hidden" name="kind" value="child">
-            <button class="button button-quiet" type="submit" aria-label="Remove {{ relative.full_name }} as a child">Remove</button>
-          </form>
-        </div>
-      {% else %}<p class="muted">No children added yet.</p>{% endfor %}
+        {% else %}<p class="muted">No siblings added yet.</p>{% endfor %}
+      </div>
+      <div>
+        <h3>Children</h3>
+        {% for relative in children %}
+          <div class="relation-item">
+            <a class="relative-link" href="{{ url_for('main.person_detail', person_id=relative.id) }}">{{ relative.full_name }}</a>
+            <form method="post" action="{{ url_for('main.remove_relationship', person_id=person.id) }}">
+              <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="relative_id" value="{{ relative.id }}"><input type="hidden" name="kind" value="child">
+              <button class="button button-quiet" type="submit" aria-label="Remove {{ relative.full_name }} as a child">Remove</button>
+            </form>
+          </div>
+        {% else %}<p class="muted">No children added yet.</p>{% endfor %}
+      </div>
     </div>
   </div>
   {% if relatives %}

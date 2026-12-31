@@ -84,6 +84,169 @@ def test_family_relationship_can_be_removed(tmp_path):
         assert parent not in child.parents
 
 
+def test_family_list_can_sort_by_name_or_birth_date(tmp_path):
+    _, client = make_client(tmp_path)
+    youngest_id = add_person(client, "Ada", birth_date="1912-01-01")
+    undated_id = add_person(client, "Bea")
+    middle_id = add_person(client, "Mina", birth_date="1900-01-01")
+    oldest_id = add_person(client, "Zoe", birth_date="1815-12-10")
+
+    def list_order(response):
+        return [
+            response.data.index(f'class="person-row" href="/people/{person_id}"'.encode())
+            for person_id in (youngest_id, undated_id, middle_id, oldest_id)
+        ]
+
+    alphabetical = list_order(client.get("/"))
+    assert alphabetical == sorted(alphabetical)
+
+    ascending = list_order(client.get("/?sort=birth_date&direction=asc"))
+    assert ascending[3] < ascending[2] < ascending[0] < ascending[1]
+
+    descending = list_order(client.get("/?sort=birth_date&direction=desc"))
+    assert descending[0] < descending[2] < descending[3] < descending[1]
+    descending_page = client.get("/?sort=birth_date&direction=desc")
+    assert b'value="desc"' in descending_page.data
+    assert b"Descending order. Switch to ascending." in descending_page.data
+    assert client.get("/static/family-list.js").status_code == 200
+
+
+def test_date_inputs_store_formatted_dates_and_reject_invalid_values(tmp_path):
+    app, client = make_client(tmp_path)
+    person_id = add_person(
+        client,
+        "Dated",
+        birth_date="1815-12-10",
+        death_date="1880-01-02",
+    )
+
+    with app.app_context():
+        person = db.session.get(Person, person_id)
+        assert person.birth_date == "1815/12/10"
+        assert person.death_date == "1880/01/02"
+
+    profile = client.get(f"/people/{person_id}")
+    assert b'type="date" name="birth_date" value="1815-12-10"' in profile.data
+    assert b'Born 1815/12/10' in profile.data
+    assert b'type="date" name="death_date" value="1880-01-02"' in profile.data
+
+    response = client.post(
+        "/people",
+        data={"first_name": "Invalid", "birth_date": "1815/02/31"},
+        follow_redirects=True,
+    )
+    assert b"Enter a valid date using the date picker." in response.data
+    with app.app_context():
+        assert Person.query.count() == 1
+
+
+def test_edit_preserves_partial_dates_until_replaced_or_cleared(tmp_path):
+    app, client = make_client(tmp_path)
+    with app.app_context():
+        person = Person(
+            first_name="Legacy",
+            birth_date="1912",
+            death_date="ABT 1980",
+        )
+        db.session.add(person)
+        db.session.commit()
+        person_id = person.id
+
+    profile = client.get(f"/people/{person_id}")
+    assert b'value=""' in profile.data
+    assert b'Existing value "1912" is preserved' in profile.data
+    assert b'Existing value "ABT 1980" is preserved' in profile.data
+
+    edit_data = {
+        "first_name": "Legacy",
+        "birth_date": "",
+        "death_date": "",
+    }
+    client.post(f"/people/{person_id}/edit", data=edit_data)
+    with app.app_context():
+        person = db.session.get(Person, person_id)
+        assert person.birth_date == "1912"
+        assert person.death_date == "ABT 1980"
+
+    client.post(
+        f"/people/{person_id}/edit",
+        data={**edit_data, "clear_birth_date": "yes"},
+    )
+    with app.app_context():
+        person = db.session.get(Person, person_id)
+        assert person.birth_date == ""
+        assert person.death_date == "ABT 1980"
+
+
+def test_profile_lists_siblings_from_shared_parents(tmp_path):
+    app, client = make_client(tmp_path)
+    parent_one_id = add_person(client, "Parent One")
+    parent_two_id = add_person(client, "Parent Two")
+    person_id = add_person(client, "Member")
+    full_sibling_id = add_person(client, "Full Sibling", birth_date="1920-01-01")
+    half_sibling_id = add_person(client, "Half Sibling", birth_date="1910-12-10")
+    younger_child_id = add_person(client, "Younger Child", birth_date="2005-01-01")
+    older_child_id = add_person(client, "Older Child", birth_date="1970-01-01")
+    unrelated_id = add_person(client, "Unrelated")
+
+    for child_id, parent_id in (
+        (person_id, parent_one_id),
+        (person_id, parent_two_id),
+        (full_sibling_id, parent_one_id),
+        (full_sibling_id, parent_two_id),
+        (half_sibling_id, parent_one_id),
+    ):
+        client.post(
+            f"/people/{child_id}/relationships",
+            data={"relative_id": parent_id, "kind": "parent"},
+        )
+    for child_id in (younger_child_id, older_child_id):
+        client.post(
+            f"/people/{person_id}/relationships",
+            data={"relative_id": child_id, "kind": "child"},
+        )
+
+    response = client.get(f"/people/{person_id}")
+    relationships = response.data.split(
+        b'<h2>Family relationships</h2>', 1
+    )[1].split(b"</section>", 1)[0]
+    headings = [
+        relationships.index(f"<h3>{heading}</h3>".encode())
+        for heading in ("Parents", "Partners", "Siblings", "Children")
+    ]
+    assert headings == sorted(headings)
+    assert relationships.count(b'class="relationship-row relationship-row-pair"') == 2
+    siblings = relationships.split(b"<h3>Siblings</h3>", 1)[1].split(
+        b"<h3>Children</h3>", 1
+    )[0]
+    assert siblings.index(f'href="/people/{half_sibling_id}"'.encode()) < siblings.index(
+        f'href="/people/{full_sibling_id}"'.encode()
+    )
+    children = relationships.split(b"<h3>Children</h3>", 1)[1]
+    assert children.index(f'href="/people/{older_child_id}"'.encode()) < children.index(
+        f'href="/people/{younger_child_id}"'.encode()
+    )
+    assert response.data.count(f'href="/people/{full_sibling_id}"'.encode()) == 1
+    assert response.data.count(f'href="/people/{half_sibling_id}"'.encode()) == 1
+    assert f'href="/people/{person_id}"'.encode() not in response.data
+    assert f'href="/people/{unrelated_id}"'.encode() not in response.data
+
+    client.post(
+        f"/people/{person_id}/relationships/remove",
+        data={"relative_id": parent_one_id, "kind": "parent"},
+    )
+    response = client.get(f"/people/{person_id}")
+    assert f'href="/people/{full_sibling_id}"'.encode() in response.data
+    assert f'href="/people/{half_sibling_id}"'.encode() not in response.data
+
+    client.post(
+        f"/people/{person_id}/relationships/remove",
+        data={"relative_id": parent_two_id, "kind": "parent"},
+    )
+    response = client.get(f"/people/{person_id}")
+    assert b"No siblings added yet." in response.data
+
+
 def test_tree_displays_thirty_generations(tmp_path):
     app, client = make_client(tmp_path)
     with app.app_context():
@@ -153,14 +316,14 @@ def test_gedcom_import_waits_for_confirmation_and_links_people(tmp_path):
         ada = db.session.get(Person, existing_id)
         charles = Person.query.filter_by(first_name="Charles").one()
         byron = Person.query.filter_by(first_name="Byron").one()
-        assert ada.birth_date == "10 DEC 1815"
+        assert ada.birth_date == "1815/12/10"
         assert charles in ada.partners or charles in ada.partnered_by
         assert ada in byron.parents
 
 
 def test_gedcom_import_does_not_suggest_matching_conflicting_birth_dates(tmp_path):
     app, client = make_client(tmp_path)
-    add_person(client, "Robin", last_name="Smith", birth_date="1910")
+    add_person(client, "Robin", last_name="Smith", birth_date="1910-01-01")
     contents = b"""0 @I1@ INDI
 1 NAME Robin /Smith/
 1 BIRT

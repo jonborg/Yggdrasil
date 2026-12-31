@@ -4,6 +4,7 @@ import re
 import shutil
 import uuid
 import zipfile
+from datetime import date
 from pathlib import Path
 
 from flask import (
@@ -21,6 +22,7 @@ from flask import (
 from sqlalchemy import or_, select
 from werkzeug.utils import secure_filename
 
+from .dates import date_input_value, display_date, normalize_date_input, parse_full_date
 from .extensions import db
 from .gedcom import parse_gedcom
 from .models import Attachment, ImportBatch, Person, parent_child, partnership
@@ -46,6 +48,10 @@ DOCUMENT_TYPES = {".pdf": "application/pdf", ".docx": "application/vnd.openxmlfo
 MAX_ATTACHMENT_SIZE = 128 * 1024 * 1024
 MAX_GEDCOM_SIZE = 128 * 1024 * 1024
 STORED_NAME_RE = re.compile(r"[a-f0-9]{32}\.(?:jpg|jpeg|png|gif|webp|pdf|docx)$")
+MONTH_NUMBERS = {
+    "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
+    "JUL": 7, "AUG": 8, "SEP": 9, "OCT": 10, "NOV": 11, "DEC": 12,
+}
 PERSON_FIELDS = (
     "first_name",
     "middle_name",
@@ -68,12 +74,26 @@ FIELD_LIMITS = {
     "death_place": 240,
     "notes": 10_000,
 }
+DATE_FIELDS = {"birth_date", "death_date"}
 
 
 def _person_values(form, existing=None):
     values = {}
     for field in PERSON_FIELDS:
-        value = (form.get(field) or "").strip()
+        if field in DATE_FIELDS:
+            submitted = (form.get(field) or "").strip()
+            existing_value = getattr(existing, field) if existing is not None else ""
+            if (
+                existing_value
+                and not submitted
+                and not date_input_value(existing_value)
+                and form.get(f"clear_{field}") != "yes"
+            ):
+                value = existing_value
+            else:
+                value = normalize_date_input(submitted)
+        else:
+            value = (form.get(field) or "").strip()
         if field == "first_name" and not value:
             raise ValueError("First name is required.")
         if len(value) > FIELD_LIMITS[field]:
@@ -89,11 +109,81 @@ def _person_values(form, existing=None):
     return Person(**values)
 
 
+@bp.app_template_filter("date_input")
+def date_input_filter(value):
+    return date_input_value(value)
+
+
+@bp.app_template_filter("display_date")
+def display_date_filter(value):
+    return display_date(value)
+
+
 def _all_partners(person):
     return sorted(
         {partner.id: partner for partner in person.partners + person.partnered_by}.values(),
         key=lambda item: (item.last_name.casefold(), item.first_name.casefold()),
     )
+
+
+def _birth_date_sort_key(value):
+    text = (value or "").strip().upper()
+    if not text:
+        return None
+    parsed = parse_full_date(text)
+    if parsed:
+        return parsed.year, parsed.month, parsed.day
+
+    year = month = day = None
+
+    match = re.search(r"(?<!\d)(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?!\d)", text)
+    if match:
+        year, month, day = map(int, match.groups())
+    else:
+        match = re.search(
+            r"\b(\d{1,2})\s+([A-Z]{3,9})\s+(\d{3,4})\b", text
+        )
+        if match:
+            day = int(match.group(1))
+            month = MONTH_NUMBERS.get(match.group(2)[:3])
+            year = int(match.group(3))
+        else:
+            match = re.search(r"\b([A-Z]{3,9})\s+(\d{3,4})\b", text)
+            if match and match.group(1)[:3] in MONTH_NUMBERS:
+                month = MONTH_NUMBERS[match.group(1)[:3]]
+                year = int(match.group(2))
+
+    if year is None:
+        match = re.search(r"(?<!\d)(\d{3,4})(?!\d)", text)
+        if not match:
+            return None
+        year = int(match.group(1))
+    if month is None:
+        month = 1
+    if day is None:
+        day = 1
+    try:
+        date(year, month, day)
+    except ValueError:
+        month, day = 1, 1
+    return year, month, day
+
+
+def _sort_people_by_birth_date(people, descending=False):
+    dated = []
+    undated = []
+    for person in people:
+        birth_date = _birth_date_sort_key(person.birth_date)
+        if birth_date is None:
+            undated.append(person)
+        else:
+            dated.append((birth_date, person))
+    dated.sort(
+        key=lambda item: (item[0], item[1].full_name.casefold()),
+        reverse=descending,
+    )
+    undated.sort(key=lambda person: person.full_name.casefold())
+    return [person for _, person in dated] + undated
 
 
 def _would_create_parent_cycle(parent, child):
@@ -167,6 +257,13 @@ def _validate_upload(upload, category):
 @bp.get("/")
 def home():
     search = (request.args.get("q") or "").strip()
+    sort_by = request.args.get("sort", "name")
+    direction = request.args.get("direction", "asc")
+    if sort_by not in {"name", "birth_date"}:
+        abort(400, "Choose alphabetical or date-of-birth sorting.")
+    if direction not in {"asc", "desc"}:
+        abort(400, "Choose ascending or descending order.")
+
     query = Person.query
     if search:
         like = f"%{search}%"
@@ -177,9 +274,26 @@ def home():
                 Person.last_name.ilike(like),
             )
         )
-    people = query.order_by(Person.last_name, Person.first_name).limit(500).all()
+    people = query.all()
+    if sort_by == "name":
+        people.sort(
+            key=lambda person: person.full_name.casefold(),
+            reverse=direction == "desc",
+        )
+    else:
+        people = _sort_people_by_birth_date(
+            people, descending=direction == "desc"
+        )
+    people = people[:500]
     total = Person.query.count()
-    return render_template("home.html", people=people, total=total, search=search)
+    return render_template(
+        "home.html",
+        people=people,
+        total=total,
+        search=search,
+        sort_by=sort_by,
+        direction=direction,
+    )
 
 
 @bp.post("/people")
@@ -199,10 +313,23 @@ def create_person():
 def person_detail(person_id):
     person = db.get_or_404(Person, person_id)
     relatives = Person.query.filter(Person.id != person.id).order_by(Person.last_name, Person.first_name).all()
+    parent_ids = [parent.id for parent in person.parents]
+    siblings = (
+        Person.query.join(parent_child, Person.id == parent_child.c.child_id)
+        .filter(parent_child.c.parent_id.in_(parent_ids), Person.id != person.id)
+        .distinct()
+        .all()
+        if parent_ids
+        else []
+    )
+    siblings = _sort_people_by_birth_date(siblings)
+    children = _sort_people_by_birth_date(person.children)
     return render_template(
         "person.html",
         person=person,
         relatives=relatives,
+        siblings=siblings,
+        children=children,
         partners=_all_partners(person),
         categories=DOCUMENT_CATEGORIES,
     )
@@ -430,8 +557,8 @@ def import_gedcom():
                 len(imported["matches"]) == 1
                 and imported["birth_date"]
                 and imported["matches"][0].birth_date
-                and imported["birth_date"].casefold()
-                != imported["matches"][0].birth_date.casefold()
+                and display_date(imported["birth_date"]).casefold()
+                != display_date(imported["matches"][0].birth_date).casefold()
             )
             imported["suggested"] = (
                 imported["matches"][0].id
@@ -520,11 +647,20 @@ def confirm_import(batch_id):
                 "death_place",
             ):
                 if not getattr(target, field) and imported.get(field):
-                    setattr(target, field, imported[field])
+                    value = (
+                        display_date(imported[field])
+                        if field in DATE_FIELDS
+                        else imported[field]
+                    )
+                    setattr(target, field, value)
         else:
             target = Person(
                 **{
-                    key: imported.get(key, "")
+                    key: (
+                        display_date(imported.get(key, ""))
+                        if key in DATE_FIELDS
+                        else imported.get(key, "")
+                    )
                     for key in (
                         "first_name",
                         "middle_name",

@@ -16,7 +16,7 @@
     <label>First name <input name="first_name" maxlength="120" required></label>
     <label>Middle name <input name="middle_name" maxlength="120"></label>
     <label>Last name <input name="last_name" maxlength="120"></label>
-    <label>Born <input name="birth_date" placeholder="For example, 1912"></label>
+    <label>Born <input type="date" name="birth_date"></label>
     <label>Birthplace <input name="birth_place"></label>
     <button class="button button-primary" type="submit">Add person</button>
   </form>
@@ -28,6 +28,20 @@
     <form method="get" action="{{ url_for('main.home') }}" class="search-form">
       <label class="sr-only" for="people-search">Search names</label>
       <input id="people-search" name="q" value="{{ search }}" placeholder="Search names">
+      <label class="sr-only" for="people-sort">Sort by</label>
+      <select id="people-sort" name="sort">
+        <option value="name" {% if sort_by == "name" %}selected{% endif %}>Alphabetical</option>
+        <option value="birth_date" {% if sort_by == "birth_date" %}selected{% endif %}>Date of birth</option>
+      </select>
+      <input id="people-direction" type="hidden" name="direction" value="{{ direction }}">
+      <button
+        class="button sort-direction-button"
+        id="people-direction-toggle"
+        type="button"
+        aria-label="{% if direction == 'asc' %}Ascending order. Switch to descending.{% else %}Descending order. Switch to ascending.{% endif %}"
+        title="{% if direction == 'asc' %}Ascending order{% else %}Descending order{% endif %}"
+        aria-pressed="{{ 'false' if direction == 'asc' else 'true' }}"
+      ><span aria-hidden="true">{{ "↑" if direction == "asc" else "↓" }}</span></button>
       <button class="button" type="submit">Search</button>
       {% if search %}<a class="button button-quiet" href="{{ url_for('main.home') }}">Clear</a>{% endif %}
     </form>
@@ -44,8 +58,8 @@
           <span>
             <strong>{{ person.full_name }}</strong>
             <span class="muted person-meta">
-              {% if person.birth_date %}Born {{ person.birth_date }}{% endif %}
-              {% if person.death_date %}{% if person.birth_date %} · {% endif %}Died {{ person.death_date }}{% endif %}
+              {% if person.birth_date %}Born {{ person.birth_date|display_date }}{% endif %}
+              {% if person.death_date %}{% if person.birth_date %} · {% endif %}Died {{ person.death_date|display_date }}{% endif %}
             </span>
           </span>
           <span class="row-arrow" aria-hidden="true">›</span>
@@ -59,4 +73,7 @@
     <p class="empty-state">{% if search %}No matches. Try another name.{% else %}Your family tree is ready. Add a person or import a GEDCOM file to begin.{% endif %}</p>
   {% endif %}
 </section>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='family-list.js') }}" defer></script>
 {% endblock %}
