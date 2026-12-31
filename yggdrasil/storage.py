@@ -6,6 +6,7 @@ import sqlite3
 import tempfile
 import uuid
 import zipfile
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
@@ -33,8 +34,11 @@ def create_backup(app):
     temp_dir.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="backup-", dir=temp_dir) as work_dir:
         database_copy = Path(work_dir) / "database.sqlite3"
-        with sqlite3.connect(_database_path()) as source, sqlite3.connect(database_copy) as target:
-            source.backup(target)
+        with closing(sqlite3.connect(_database_path())) as source, closing(
+            sqlite3.connect(database_copy)
+        ) as target:
+            with source, target:
+                source.backup(target)
         manifest = {
             "format_version": BACKUP_VERSION,
             "created_at": datetime.now(timezone.utc).isoformat(),
@@ -104,7 +108,7 @@ def validate_backup(backup_path):
             if staged_db.stat().st_size > MAX_BACKUP_SIZE:
                 raise ValueError("The backup database is too large.")
             try:
-                with sqlite3.connect(staged_db) as connection:
+                with closing(sqlite3.connect(staged_db)) as connection:
                     integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
                     tables = {
                         row[0]
@@ -222,8 +226,11 @@ def restore_backup(app, backup_path):
                 os.replace(media_dir, old_media)
                 media_moved = True
             os.replace(staged_media, media_dir)
-            os.replace(staged_db, database_path)
-        except OSError:
+            with closing(sqlite3.connect(staged_db)) as source, closing(
+                sqlite3.connect(database_path)
+            ) as target:
+                source.backup(target)
+        except (OSError, sqlite3.DatabaseError):
             if media_dir.exists():
                 shutil.rmtree(media_dir, ignore_errors=True)
             if media_moved and old_media.exists():
