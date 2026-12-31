@@ -47,6 +47,7 @@ IMAGE_TYPES = {
 DOCUMENT_TYPES = {".pdf": "application/pdf", ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
 MAX_ATTACHMENT_SIZE = 128 * 1024 * 1024
 MAX_GEDCOM_SIZE = 128 * 1024 * 1024
+PEOPLE_PER_PAGE = 50
 STORED_NAME_RE = re.compile(r"[a-f0-9]{32}\.(?:jpg|jpeg|png|gif|webp|pdf|docx)$")
 MONTH_NUMBERS = {
     "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
@@ -259,10 +260,16 @@ def home():
     search = (request.args.get("q") or "").strip()
     sort_by = request.args.get("sort", "name")
     direction = request.args.get("direction", "asc")
+    try:
+        page = int(request.args.get("page", "1"))
+    except ValueError:
+        abort(400, "Choose a valid page.")
     if sort_by not in {"name", "birth_date"}:
         abort(400, "Choose alphabetical or date-of-birth sorting.")
     if direction not in {"asc", "desc"}:
         abort(400, "Choose ascending or descending order.")
+    if page < 1:
+        abort(400, "Choose a valid page.")
 
     query = Person.query
     if search:
@@ -274,6 +281,11 @@ def home():
                 Person.last_name.ilike(like),
             )
         )
+    matching_total = query.count()
+    pages = max(1, (matching_total + PEOPLE_PER_PAGE - 1) // PEOPLE_PER_PAGE)
+    if page > pages:
+        abort(404, "Page does not exist.")
+
     people = query.all()
     if sort_by == "name":
         people.sort(
@@ -284,15 +296,21 @@ def home():
         people = _sort_people_by_birth_date(
             people, descending=direction == "desc"
         )
-    people = people[:500]
+    start = (page - 1) * PEOPLE_PER_PAGE
+    people = people[start : start + PEOPLE_PER_PAGE]
     total = Person.query.count()
     return render_template(
         "home.html",
         people=people,
         total=total,
+        matching_total=matching_total,
         search=search,
         sort_by=sort_by,
         direction=direction,
+        page=page,
+        pages=pages,
+        first_person=start + 1,
+        last_person=start + len(people),
     )
 
 
@@ -312,7 +330,11 @@ def create_person():
 @bp.get("/people/<int:person_id>")
 def person_detail(person_id):
     person = db.get_or_404(Person, person_id)
-    relatives = Person.query.filter(Person.id != person.id).order_by(Person.last_name, Person.first_name).all()
+    relatives = [
+        relative
+        for relative in Person.query.filter(Person.id != person.id).all()
+    ]
+    relatives.sort(key=lambda relative: relative.full_name.casefold())
     parent_ids = [parent.id for parent in person.parents]
     siblings = (
         Person.query.join(parent_child, Person.id == parent_child.c.child_id)

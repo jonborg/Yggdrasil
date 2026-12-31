@@ -84,6 +84,21 @@ def test_family_relationship_can_be_removed(tmp_path):
         assert parent not in child.parents
 
 
+def test_relationship_picker_is_alphabetical(tmp_path):
+    _, client = make_client(tmp_path)
+    person_id = add_person(client, "Zoe")
+    add_person(client, "Amy", middle_name="Bea", last_name="Smith")
+    add_person(client, "Amy", middle_name="Cora", last_name="Jones")
+
+    response = client.get(f"/people/{person_id}")
+
+    assert b'type="search"' not in response.data
+    assert b'name="relative_id"' in response.data
+    amy_jones = b"Amy Cora Jones"
+    amy_smith = b"Amy Bea Smith"
+    assert response.data.index(amy_smith) < response.data.index(amy_jones)
+
+
 def test_family_list_can_sort_by_name_or_birth_date(tmp_path):
     _, client = make_client(tmp_path)
     youngest_id = add_person(client, "Ada", birth_date="1912-01-01")
@@ -109,6 +124,31 @@ def test_family_list_can_sort_by_name_or_birth_date(tmp_path):
     assert b'value="desc"' in descending_page.data
     assert b"Descending order. Switch to ascending." in descending_page.data
     assert client.get("/static/family-list.js").status_code == 200
+
+
+def test_family_list_paginates_by_50_and_preserves_filters(tmp_path):
+    app, client = make_client(tmp_path)
+    with app.app_context():
+        db.session.add_all(
+            [Person(first_name=f"Person {index:03}") for index in range(101)]
+        )
+        db.session.commit()
+
+    first_page = client.get("/")
+    assert first_page.data.count(b'class="person-row"') == 50
+    assert b"Showing 1-50 of 101 matching people" in first_page.data
+
+    last_page = client.get("/?page=3")
+    assert last_page.data.count(b'class="person-row"') == 1
+    assert b"Showing 101-101 of 101 matching people" in last_page.data
+
+    filtered_page = client.get(
+        "/?q=Person&sort=name&direction=desc&page=2"
+    )
+    assert filtered_page.data.count(b'class="person-row"') == 50
+    assert b"Page 2 of 3" in filtered_page.data
+    assert b"q=Person&amp;sort=name&amp;direction=desc&amp;page=1" in filtered_page.data
+    assert b"q=Person&amp;sort=name&amp;direction=desc&amp;page=3" in filtered_page.data
 
 
 def test_date_inputs_store_formatted_dates_and_reject_invalid_values(tmp_path):

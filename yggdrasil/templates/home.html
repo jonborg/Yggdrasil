@@ -66,8 +66,18 @@
         </a>
       {% endfor %}
     </div>
-    {% if total > 500 %}
-      <p class="muted">Showing the first 500 people. Use search to find someone else.</p>
+    {% if pages > 1 %}
+      <nav class="pagination" aria-label="Family member pages">
+        {% if page > 1 %}
+          <a class="button" href="{{ url_for('main.home', q=search or None, sort=sort_by, direction=direction, page=page - 1) }}">Previous</a>
+        {% endif %}
+        <span class="muted" aria-current="page">
+          Showing {{ first_person }}-{{ last_person }} of {{ matching_total }} matching people &middot; Page {{ page }} of {{ pages }}
+        </span>
+        {% if page < pages %}
+          <a class="button" href="{{ url_for('main.home', q=search or None, sort=sort_by, direction=direction, page=page + 1) }}">Next</a>
+        {% endif %}
+      </nav>
     {% endif %}
   {% else %}
     <p class="empty-state">{% if search %}No matches. Try another name.{% else %}Your family tree is ready. Add a person or import a GEDCOM file to begin.{% endif %}</p>
