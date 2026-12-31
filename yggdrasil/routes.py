@@ -2,6 +2,7 @@ import io
 import json
 import re
 import shutil
+import sqlite3
 import uuid
 import zipfile
 from datetime import date
@@ -803,7 +804,7 @@ def confirm_restore():
     backup_path = current_app.config["TEMP_DIR"] / f"restore-{token}.zip"
     try:
         restore_backup(current_app, backup_path)
-    except (ValueError, zipfile.BadZipFile, OSError) as error:
+    except (ValueError, zipfile.BadZipFile, OSError, sqlite3.DatabaseError) as error:
         flash(f"The backup could not be restored: {error}", "error")
         return redirect(url_for("main.settings"))
     finally:

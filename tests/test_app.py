@@ -2,6 +2,7 @@ import io
 import json
 import sqlite3
 import zipfile
+from contextlib import closing
 
 from yggdrasil import create_app
 from yggdrasil.extensions import db
@@ -420,7 +421,9 @@ def test_attachment_upload_and_backup_restore(tmp_path):
     )
     assert preview.status_code == 200
     assert b"Replace the current family tree?" in preview.data
-    restored = client.post("/restore/confirm")
+    with closing(sqlite3.connect(tmp_path / "yggdrasil.sqlite3")) as open_database:
+        restored = client.post("/restore/confirm")
+        assert open_database.execute("SELECT COUNT(*) FROM person").fetchone()[0] == 1
     assert restored.status_code == 302
     assert client.get(f"/people/{person_id}").status_code == 200
     assert client.get(f"/attachments/{attachment_id}").data.startswith(b"\x89PNG")
