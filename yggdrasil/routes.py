@@ -1,0 +1,676 @@
+import io
+import json
+import re
+import shutil
+import uuid
+import zipfile
+from pathlib import Path
+
+from flask import (
+    Blueprint,
+    abort,
+    current_app,
+    flash,
+    redirect,
+    render_template,
+    request,
+    send_file,
+    session,
+    url_for,
+)
+from sqlalchemy import or_, select
+from werkzeug.utils import secure_filename
+
+from .extensions import db
+from .gedcom import parse_gedcom
+from .models import Attachment, ImportBatch, Person, parent_child, partnership
+from .storage import create_backup, restore_backup, validate_backup
+
+bp = Blueprint("main", __name__)
+
+DOCUMENT_CATEGORIES = {
+    "profile": "Profile photo",
+    "birth_certificate": "Birth certificate",
+    "baptism_certificate": "Baptism certificate",
+    "marriage_certificate": "Marriage certificate",
+    "other": "Other document",
+}
+IMAGE_TYPES = {
+    ".jpg": ("image/jpeg", b"\xff\xd8\xff"),
+    ".jpeg": ("image/jpeg", b"\xff\xd8\xff"),
+    ".png": ("image/png", b"\x89PNG\r\n\x1a\n"),
+    ".gif": ("image/gif", b"GIF8"),
+    ".webp": ("image/webp", b"RIFF"),
+}
+DOCUMENT_TYPES = {".pdf": "application/pdf", ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}
+MAX_ATTACHMENT_SIZE = 128 * 1024 * 1024
+MAX_GEDCOM_SIZE = 128 * 1024 * 1024
+STORED_NAME_RE = re.compile(r"[a-f0-9]{32}\.(?:jpg|jpeg|png|gif|webp|pdf|docx)$")
+PERSON_FIELDS = (
+    "first_name",
+    "middle_name",
+    "last_name",
+    "sex",
+    "birth_date",
+    "birth_place",
+    "death_date",
+    "death_place",
+    "notes",
+)
+FIELD_LIMITS = {
+    "first_name": 120,
+    "middle_name": 120,
+    "last_name": 120,
+    "sex": 20,
+    "birth_date": 80,
+    "birth_place": 240,
+    "death_date": 80,
+    "death_place": 240,
+    "notes": 10_000,
+}
+
+
+def _person_values(form, existing=None):
+    values = {}
+    for field in PERSON_FIELDS:
+        value = (form.get(field) or "").strip()
+        if field == "first_name" and not value:
+            raise ValueError("First name is required.")
+        if len(value) > FIELD_LIMITS[field]:
+            raise ValueError(
+                f"{field.replace('_', ' ').capitalize()} must be "
+                f"{FIELD_LIMITS[field]} characters or fewer."
+            )
+        values[field] = value
+    if existing is not None:
+        for field, value in values.items():
+            setattr(existing, field, value)
+        return existing
+    return Person(**values)
+
+
+def _all_partners(person):
+    return sorted(
+        {partner.id: partner for partner in person.partners + person.partnered_by}.values(),
+        key=lambda item: (item.last_name.casefold(), item.first_name.casefold()),
+    )
+
+
+def _would_create_parent_cycle(parent, child):
+    pending = [child]
+    visited = set()
+    while pending:
+        current = pending.pop()
+        if current.id in visited:
+            continue
+        if current.id == parent.id:
+            return True
+        visited.add(current.id)
+        pending.extend(current.children)
+    return False
+
+
+def _attachment_path(attachment):
+    if not STORED_NAME_RE.fullmatch(attachment.stored_name):
+        abort(500, "The attachment has an invalid storage name.")
+    return current_app.config["MEDIA_DIR"] / attachment.stored_name
+
+
+def _remove_files(paths):
+    failed = []
+    for path in paths:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            failed.append(path.name)
+    return failed
+
+
+def _validate_upload(upload, category):
+    if not upload or not upload.filename:
+        raise ValueError("Choose a file first.")
+    original_name = Path(upload.filename.replace("\\", "/")).name
+    safe_name = secure_filename(original_name)
+    if not safe_name:
+        raise ValueError("The selected file has an invalid name.")
+    extension = Path(safe_name).suffix.lower()
+    content = upload.stream.read(MAX_ATTACHMENT_SIZE + 1)
+    if len(content) > MAX_ATTACHMENT_SIZE:
+        raise ValueError("Files must be 128 MB or smaller.")
+    if not content:
+        raise ValueError("The selected file is empty.")
+
+    if extension in IMAGE_TYPES:
+        content_type, signature = IMAGE_TYPES[extension]
+        if not content.startswith(signature):
+            raise ValueError("The image file does not match its file type.")
+        if extension == ".webp" and content[8:12] != b"WEBP":
+            raise ValueError("The image file does not match its file type.")
+    elif extension in DOCUMENT_TYPES:
+        if category == "profile":
+            raise ValueError("Choose an image file for a profile photo.")
+        content_type = DOCUMENT_TYPES[extension]
+        if extension == ".pdf" and not content.startswith(b"%PDF-"):
+            raise ValueError("The PDF file does not match its file type.")
+        if extension == ".docx":
+            try:
+                with zipfile.ZipFile(io.BytesIO(content)) as archive:
+                    if "[Content_Types].xml" not in archive.namelist() or "word/document.xml" not in archive.namelist():
+                        raise ValueError("The Word document is not a valid DOCX file.")
+            except zipfile.BadZipFile as error:
+                raise ValueError("The Word document is not a valid DOCX file.") from error
+    else:
+        raise ValueError("Use a JPG, PNG, GIF, or WEBP image, or a PDF or DOCX document.")
+    return safe_name, content_type, content
+
+
+@bp.get("/")
+def home():
+    search = (request.args.get("q") or "").strip()
+    query = Person.query
+    if search:
+        like = f"%{search}%"
+        query = query.filter(
+            or_(
+                Person.first_name.ilike(like),
+                Person.middle_name.ilike(like),
+                Person.last_name.ilike(like),
+            )
+        )
+    people = query.order_by(Person.last_name, Person.first_name).limit(500).all()
+    total = Person.query.count()
+    return render_template("home.html", people=people, total=total, search=search)
+
+
+@bp.post("/people")
+def create_person():
+    try:
+        person = _person_values(request.form)
+    except ValueError as error:
+        flash(str(error), "error")
+        return redirect(url_for("main.home"))
+    db.session.add(person)
+    db.session.commit()
+    flash(f"{person.full_name} was added.", "success")
+    return redirect(url_for("main.person_detail", person_id=person.id))
+
+
+@bp.get("/people/<int:person_id>")
+def person_detail(person_id):
+    person = db.get_or_404(Person, person_id)
+    relatives = Person.query.filter(Person.id != person.id).order_by(Person.last_name, Person.first_name).all()
+    return render_template(
+        "person.html",
+        person=person,
+        relatives=relatives,
+        partners=_all_partners(person),
+        categories=DOCUMENT_CATEGORIES,
+    )
+
+
+@bp.post("/people/<int:person_id>/edit")
+def edit_person(person_id):
+    person = db.get_or_404(Person, person_id)
+    try:
+        _person_values(request.form, person)
+    except ValueError as error:
+        flash(str(error), "error")
+        return redirect(url_for("main.person_detail", person_id=person.id))
+    db.session.commit()
+    flash("Family member details saved.", "success")
+    return redirect(url_for("main.person_detail", person_id=person.id))
+
+
+@bp.post("/people/<int:person_id>/relationships")
+def add_relationship(person_id):
+    person = db.get_or_404(Person, person_id)
+    relative = db.get_or_404(Person, request.form.get("relative_id", type=int))
+    kind = request.form.get("kind")
+    if person.id == relative.id:
+        flash("A person cannot be their own relative.", "error")
+        return redirect(url_for("main.person_detail", person_id=person.id))
+
+    if kind == "parent":
+        parent, child = relative, person
+        if parent in child.parents:
+            flash("That parent relationship already exists.", "error")
+            return redirect(url_for("main.person_detail", person_id=person.id))
+        if _would_create_parent_cycle(parent, child):
+            flash("That relationship would create a family-tree loop.", "error")
+            return redirect(url_for("main.person_detail", person_id=person.id))
+        child.parents.append(parent)
+    elif kind == "child":
+        parent, child = person, relative
+        if parent in child.parents:
+            flash("That child relationship already exists.", "error")
+            return redirect(url_for("main.person_detail", person_id=person.id))
+        if _would_create_parent_cycle(parent, child):
+            flash("That relationship would create a family-tree loop.", "error")
+            return redirect(url_for("main.person_detail", person_id=person.id))
+        parent.children.append(child)
+    elif kind == "partner":
+        if relative in _all_partners(person):
+            flash("That partner relationship already exists.", "error")
+            return redirect(url_for("main.person_detail", person_id=person.id))
+        first_id, second_id = sorted((person.id, relative.id))
+        db.session.execute(
+            partnership.insert().values(person_id=first_id, partner_id=second_id)
+        )
+    else:
+        abort(400)
+
+    db.session.commit()
+    flash(f"{relative.full_name} was connected to {person.full_name}.", "success")
+    return redirect(url_for("main.person_detail", person_id=person.id))
+
+
+@bp.post("/people/<int:person_id>/relationships/remove")
+def remove_relationship(person_id):
+    person = db.get_or_404(Person, person_id)
+    relative = db.get_or_404(Person, request.form.get("relative_id", type=int))
+    kind = request.form.get("kind")
+    if kind == "parent" and relative in person.parents:
+        person.parents.remove(relative)
+    elif kind == "child" and relative in person.children:
+        person.children.remove(relative)
+    elif kind == "partner" and relative in _all_partners(person):
+        first_id, second_id = sorted((person.id, relative.id))
+        db.session.execute(
+            partnership.delete().where(
+                partnership.c.person_id == first_id,
+                partnership.c.partner_id == second_id,
+            )
+        )
+    else:
+        abort(404)
+    db.session.commit()
+    flash(f"The relationship with {relative.full_name} was removed.", "success")
+    return redirect(url_for("main.person_detail", person_id=person.id))
+
+
+@bp.post("/people/<int:person_id>/delete")
+def delete_person(person_id):
+    if request.form.get("confirm") != "yes":
+        abort(400, "Confirm that you want to remove this family member.")
+    person = db.get_or_404(Person, person_id)
+    attachment_paths = [_attachment_path(item) for item in person.attachments]
+    db.session.execute(
+        parent_child.delete().where(
+            or_(parent_child.c.parent_id == person.id, parent_child.c.child_id == person.id)
+        )
+    )
+    db.session.execute(
+        partnership.delete().where(
+            or_(partnership.c.person_id == person.id, partnership.c.partner_id == person.id)
+        )
+    )
+    db.session.delete(person)
+    db.session.commit()
+    flash(f"{person.full_name} was removed.", "success")
+    if _remove_files(attachment_paths):
+        flash("The family member was removed, but some attached files could not be deleted.", "warning")
+    return redirect(url_for("main.home"))
+
+
+@bp.get("/people/<int:person_id>/tree")
+def ancestor_tree(person_id):
+    person = db.get_or_404(Person, person_id)
+    try:
+        generation_limit = int(request.args.get("generations", "5"))
+    except ValueError:
+        abort(400, "Generations must be a number from 1 to 30.")
+    if not 1 <= generation_limit <= 30:
+        abort(400, "Choose between 1 and 30 generations.")
+
+    generations = [[person]]
+    visited = {person.id}
+    frontier = [person]
+    while frontier and len(generations) < generation_limit:
+        next_generation = []
+        for member in frontier:
+            for parent in member.parents:
+                if parent.id not in visited:
+                    visited.add(parent.id)
+                    next_generation.append(parent)
+        if not next_generation:
+            break
+        generations.append(next_generation)
+        frontier = next_generation
+    return render_template(
+        "tree.html",
+        person=person,
+        generations=generations,
+        generation_limit=generation_limit,
+    )
+
+
+@bp.post("/people/<int:person_id>/attachments")
+def add_attachment(person_id):
+    person = db.get_or_404(Person, person_id)
+    category = request.form.get("category", "")
+    if category not in DOCUMENT_CATEGORIES:
+        abort(400)
+    try:
+        original_name, content_type, content = _validate_upload(request.files.get("file"), category)
+    except ValueError as error:
+        flash(str(error), "error")
+        return redirect(url_for("main.person_detail", person_id=person.id))
+    label = (request.form.get("label") or "").strip() or DOCUMENT_CATEGORIES[category]
+    if len(label) > 160:
+        flash("The file label must be 160 characters or fewer.", "error")
+        return redirect(url_for("main.person_detail", person_id=person.id))
+    stored_name = f"{uuid.uuid4().hex}{Path(original_name).suffix.lower()}"
+    destination = current_app.config["MEDIA_DIR"] / stored_name
+    destination.write_bytes(content)
+    attachment = Attachment(
+        person=person,
+        category=category,
+        label=label[:160],
+        original_name=original_name[:255],
+        stored_name=stored_name,
+        content_type=content_type,
+    )
+    db.session.add(attachment)
+    try:
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        destination.unlink(missing_ok=True)
+        raise
+    flash(f"{attachment.label} was saved.", "success")
+    return redirect(url_for("main.person_detail", person_id=person.id))
+
+
+@bp.get("/attachments/<int:attachment_id>")
+def get_attachment(attachment_id):
+    attachment = db.get_or_404(Attachment, attachment_id)
+    file_path = _attachment_path(attachment)
+    if not file_path.is_file():
+        abort(404)
+    inline = attachment.content_type.startswith("image/") or attachment.content_type == "application/pdf"
+    return send_file(
+        file_path,
+        mimetype=attachment.content_type,
+        as_attachment=not inline,
+        download_name=attachment.original_name,
+    )
+
+
+@bp.post("/attachments/<int:attachment_id>/delete")
+def delete_attachment(attachment_id):
+    attachment = db.get_or_404(Attachment, attachment_id)
+    person_id = attachment.person_id
+    file_path = _attachment_path(attachment)
+    db.session.delete(attachment)
+    db.session.commit()
+    if _remove_files([file_path]):
+        flash("The file record was removed, but its local file could not be deleted.", "warning")
+    else:
+        flash("The file was removed.", "success")
+    return redirect(url_for("main.person_detail", person_id=person_id))
+
+
+@bp.route("/import", methods=["GET", "POST"])
+def import_gedcom():
+    if request.method == "GET":
+        batch_id = request.args.get("batch")
+        batch = db.session.get(ImportBatch, batch_id) if batch_id else None
+        if batch is None:
+            return render_template("import.html", batch=None)
+        payload = json.loads(batch.payload)
+        people = payload["people"]
+        existing = Person.query.all()
+        for imported in people:
+            imported["matches"] = [
+                candidate
+                for candidate in existing
+                if candidate.full_name.casefold() == _imported_name(imported).casefold()
+            ]
+            has_conflicting_birth_date = (
+                len(imported["matches"]) == 1
+                and imported["birth_date"]
+                and imported["matches"][0].birth_date
+                and imported["birth_date"].casefold()
+                != imported["matches"][0].birth_date.casefold()
+            )
+            imported["suggested"] = (
+                imported["matches"][0].id
+                if len(imported["matches"]) == 1 and not has_conflicting_birth_date
+                else "new"
+            )
+        return render_template(
+            "import.html",
+            batch=batch,
+            people=people,
+            warnings=json.loads(batch.warnings),
+        )
+
+    upload = request.files.get("gedcom_file")
+    if not upload or not upload.filename:
+        flash("Choose a GEDCOM file to import.", "error")
+        return redirect(url_for("main.import_gedcom"))
+    if Path(upload.filename).suffix.lower() not in {".ged", ".gedcom"}:
+        flash("Choose a .ged or .gedcom export file.", "error")
+        return redirect(url_for("main.import_gedcom"))
+    contents = upload.stream.read(MAX_GEDCOM_SIZE + 1)
+    if len(contents) > MAX_GEDCOM_SIZE:
+        flash("GEDCOM files must be 128 MB or smaller.", "error")
+        return redirect(url_for("main.import_gedcom"))
+    try:
+        text_contents = contents.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        text_contents = contents.decode("latin-1")
+    try:
+        parsed = parse_gedcom(text_contents)
+    except ValueError as error:
+        flash(str(error), "error")
+        return redirect(url_for("main.import_gedcom"))
+    batch = ImportBatch(
+        id=uuid.uuid4().hex,
+        source_name=secure_filename(
+            Path(upload.filename.replace("\\", "/")).name
+        ) or "family-tree.ged",
+        payload=json.dumps({"people": parsed["people"], "families": parsed["families"]}),
+        warnings=json.dumps(parsed["warnings"]),
+    )
+    db.session.add(batch)
+    db.session.commit()
+    return redirect(url_for("main.import_gedcom", batch=batch.id))
+
+
+def _imported_name(person):
+    return " ".join(
+        part
+        for part in (person.get("first_name"), person.get("middle_name"), person.get("last_name"))
+        if part
+    )
+
+
+@bp.post("/import/<batch_id>/confirm")
+def confirm_import(batch_id):
+    batch = db.get_or_404(ImportBatch, batch_id)
+    payload = json.loads(batch.payload)
+    people = payload["people"]
+    mapping = {}
+    selected_ids = []
+    for imported in people:
+        choice = request.form.get(f"map_{imported['external_id']}", "new")
+        if choice != "new":
+            try:
+                person_id = int(choice)
+            except ValueError:
+                abort(400)
+            selected_ids.append(person_id)
+            mapping[imported["external_id"]] = db.get_or_404(Person, person_id)
+    if len(selected_ids) != len(set(selected_ids)):
+        flash("Each existing family member can match only one imported record.", "error")
+        return redirect(url_for("main.import_gedcom", batch=batch.id))
+
+    for imported in people:
+        if imported["external_id"] in mapping:
+            target = mapping[imported["external_id"]]
+            for field in (
+                "first_name",
+                "middle_name",
+                "last_name",
+                "sex",
+                "birth_date",
+                "birth_place",
+                "death_date",
+                "death_place",
+            ):
+                if not getattr(target, field) and imported.get(field):
+                    setattr(target, field, imported[field])
+        else:
+            target = Person(
+                **{
+                    key: imported.get(key, "")
+                    for key in (
+                        "first_name",
+                        "middle_name",
+                        "last_name",
+                        "sex",
+                        "birth_date",
+                        "birth_place",
+                        "death_date",
+                        "death_place",
+                    )
+                }
+            )
+            db.session.add(target)
+            mapping[imported["external_id"]] = target
+
+    db.session.flush()
+    skipped_relationships = 0
+    for family in payload["families"]:
+        linked_partners = [
+            mapping[ref] for ref in family["partners"] if ref in mapping
+        ]
+        linked_children = [mapping[ref] for ref in family["children"] if ref in mapping]
+        if len(linked_partners) >= 2:
+            for index, first in enumerate(linked_partners):
+                for second in linked_partners[index + 1 :]:
+                    if first.id != second.id:
+                        first_id, second_id = sorted((first.id, second.id))
+                        exists = db.session.execute(
+                            select(partnership).where(
+                                partnership.c.person_id == first_id,
+                                partnership.c.partner_id == second_id,
+                            )
+                        ).first()
+                        if not exists:
+                            db.session.execute(
+                                partnership.insert().values(
+                                    person_id=first_id, partner_id=second_id
+                                )
+                            )
+        for parent in linked_partners:
+            for child in linked_children:
+                if parent.id != child.id and parent not in child.parents:
+                    if not _would_create_parent_cycle(parent, child):
+                        child.parents.append(parent)
+                    else:
+                        skipped_relationships += 1
+
+    db.session.delete(batch)
+    db.session.commit()
+    flash(f"Imported {len(people)} family records from {batch.source_name}.", "success")
+    if skipped_relationships:
+        flash(
+            f"{skipped_relationships} relationship(s) that would create a family-tree loop were skipped.",
+            "warning",
+        )
+    return redirect(url_for("main.home"))
+
+
+@bp.post("/import/<batch_id>/cancel")
+def cancel_import(batch_id):
+    batch = db.get_or_404(ImportBatch, batch_id)
+    db.session.delete(batch)
+    db.session.commit()
+    flash("The import was cancelled; no people were added.", "success")
+    return redirect(url_for("main.import_gedcom"))
+
+
+@bp.get("/settings")
+def settings():
+    return render_template("settings.html")
+
+
+@bp.post("/backup")
+def download_backup():
+    try:
+        backup = create_backup(current_app)
+    except ValueError as error:
+        flash(str(error), "error")
+        return redirect(url_for("main.settings"))
+    response = send_file(
+        backup,
+        mimetype="application/zip",
+        as_attachment=True,
+        download_name="yggdrasil-backup.zip",
+    )
+    response.call_on_close(lambda: backup.unlink(missing_ok=True))
+    return response
+
+
+@bp.post("/restore/preview")
+def preview_restore():
+    upload = request.files.get("backup_file")
+    if not upload or not upload.filename or Path(upload.filename).suffix.lower() != ".zip":
+        flash("Choose a Yggdrasil .zip backup file.", "error")
+        return redirect(url_for("main.settings"))
+    token = uuid.uuid4().hex
+    destination = current_app.config["TEMP_DIR"] / f"restore-{token}.zip"
+    previous_token = session.pop("restore_token", None)
+    if previous_token and re.fullmatch(r"[a-f0-9]{32}", previous_token):
+        (current_app.config["TEMP_DIR"] / f"restore-{previous_token}.zip").unlink(missing_ok=True)
+    upload.save(destination)
+    try:
+        manifest = validate_backup(destination)
+    except (ValueError, zipfile.BadZipFile) as error:
+        destination.unlink(missing_ok=True)
+        flash(str(error), "error")
+        return redirect(url_for("main.settings"))
+    session["restore_token"] = token
+    return render_template("restore_confirm.html", manifest=manifest)
+
+
+@bp.post("/restore/confirm")
+def confirm_restore():
+    token = session.pop("restore_token", None)
+    if not token or not re.fullmatch(r"[a-f0-9]{32}", token):
+        flash("The restore confirmation expired. Choose the backup file again.", "error")
+        return redirect(url_for("main.settings"))
+    backup_path = current_app.config["TEMP_DIR"] / f"restore-{token}.zip"
+    try:
+        restore_backup(current_app, backup_path)
+    except (ValueError, zipfile.BadZipFile, OSError) as error:
+        flash(f"The backup could not be restored: {error}", "error")
+        return redirect(url_for("main.settings"))
+    finally:
+        backup_path.unlink(missing_ok=True)
+    flash("The backup was restored.", "success")
+    return redirect(url_for("main.home"))
+
+
+@bp.post("/restore/cancel")
+def cancel_restore():
+    token = session.pop("restore_token", None)
+    if token and re.fullmatch(r"[a-f0-9]{32}", token):
+        (current_app.config["TEMP_DIR"] / f"restore-{token}.zip").unlink(missing_ok=True)
+    return redirect(url_for("main.settings"))
+
+
+@bp.get("/health")
+def health():
+    return {"status": "ok"}
+
+
+@bp.post("/shutdown")
+def shutdown():
+    stop_event = current_app.config.get("STOP_EVENT")
+    if stop_event is None:
+        abort(503)
+    stop_event.set()
+    return render_template("closing.html")

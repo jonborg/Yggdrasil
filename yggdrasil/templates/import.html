@@ -1,0 +1,66 @@
+{% extends "base.html" %}
+{% block title %}Import family tree | Yggdrasil{% endblock %}
+{% block content %}
+<section class="page-heading">
+  <div>
+    <p class="eyebrow">ADD EXISTING TREE</p>
+    <h1>Import a GEDCOM file</h1>
+    <p class="muted">Use a GEDCOM export from Geni or MyHeritage. Your accounts are never connected to Yggdrasil.</p>
+  </div>
+</section>
+{% if not batch %}
+  <section class="panel narrow-panel">
+    <h2>Choose an export file</h2>
+    <p>Yggdrasil will show you the people and possible matches before adding anything.</p>
+    <form method="post" enctype="multipart/form-data" class="stack-form">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <label>GEDCOM file <input type="file" name="gedcom_file" accept=".ged,.gedcom" required></label>
+      <button class="button button-primary" type="submit">Review import</button>
+    </form>
+  </section>
+{% else %}
+  <section class="panel">
+    <h2>Review {{ batch.source_name }}</h2>
+    <p>{{ people|length }} people found. Choose whether each record is a new person or matches someone already in your tree. Existing details are only filled in when blank; relationships from the import will be added.</p>
+    {% if warnings %}
+      <div class="notice notice-warning">
+        <strong>Items to review</strong>
+        <ul>{% for warning in warnings %}<li>{{ warning }}</li>{% endfor %}</ul>
+        <p>Unsupported details will not be added.</p>
+      </div>
+    {% endif %}
+    <form method="post" action="{{ url_for('main.confirm_import', batch_id=batch.id) }}">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Imported person</th><th>Birth details</th><th>Import as</th></tr></thead>
+          <tbody>
+            {% for person in people %}
+              <tr>
+                <td><strong>{{ person.first_name }} {{ person.middle_name }} {{ person.last_name }}</strong><br><span class="muted">{{ person.sex }}</span></td>
+                <td>{{ person.birth_date }}{% if person.birth_place %}<br>{{ person.birth_place }}{% endif %}</td>
+                <td>
+                  <label class="sr-only" for="map-{{ loop.index }}">Match for {{ person.first_name }} {{ person.last_name }}</label>
+                  <select id="map-{{ loop.index }}" name="map_{{ person.external_id }}">
+                    <option value="new" {% if person.suggested == "new" %}selected{% endif %}>Add as a new person</option>
+                    {% for match in person.matches %}
+                      <option value="{{ match.id }}" {% if person.suggested == match.id %}selected{% endif %}>Match {{ match.full_name }}{% if match.birth_date %} ({{ match.birth_date }}){% endif %}</option>
+                    {% endfor %}
+                  </select>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <div class="action-row">
+        <button class="button button-primary" type="submit">Confirm and import</button>
+      </div>
+    </form>
+    <form method="post" action="{{ url_for('main.cancel_import', batch_id=batch.id) }}">
+      <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+      <button class="button button-quiet" type="submit">Cancel import</button>
+    </form>
+  </section>
+{% endif %}
+{% endblock %}
