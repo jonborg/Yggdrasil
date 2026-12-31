@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Pedigree of {{ person.full_name }} | Yggdrasil{% endblock %}
+{% block content %}
+<p class="breadcrumb"><a href="{{ url_for('main.person_detail', person_id=person.id) }}">{{ person.full_name }}</a> / Pedigree chart</p>
+<section class="page-heading">
+  <div>
+    <p class="eyebrow">FAMILY TREE</p>
+    <h1>{{ "Ancestors" if direction == "ancestors" else "Descendants" }} of {{ person.full_name }}</h1>
+    <p class="muted">Siblings and partners of {{ person.first_name }} are shown beside them.</p>
+  </div>
+  <form method="get" class="inline-form chart-controls">
+    <label>Direction
+      <select name="direction">
+        <option value="ancestors" {% if direction == "ancestors" %}selected{% endif %}>Ancestors</option>
+        <option value="descendants" {% if direction == "descendants" %}selected{% endif %}>Descendants</option>
+      </select>
+    </label>
+    <label>Generations
+      <select name="generations">
+        {% for count in range(1, 31) %}
+          <option value="{{ count }}" {% if generation_limit == count %}selected{% endif %}>{{ count }}</option>
+        {% endfor %}
+      </select>
+    </label>
+  </form>
+</section>
+<p><a class="button button-primary" href="{{ url_for('main.ancestor_tree', person_id=person.id, direction=direction, generations=generation_limit, view='list') }}">View generation list</a></p>
+<div class="pedigree-legend" aria-label="Relationship legend">
+  <span><i class="legend-line"></i> Parent-child</span>
+  <span><i class="legend-line legend-partner"></i> Partner</span>
+  <span><i class="legend-line legend-sibling"></i> Siblings</span>
+</div>
+<div class="chart-tools" aria-label="Chart controls">
+  <button class="button" id="chart-zoom-in" type="button" aria-label="Zoom in">+</button>
+  <button class="button" id="chart-zoom-out" type="button" aria-label="Zoom out">−</button>
+  <button class="button" id="chart-reset-view" type="button">Reset view</button>
+  <span id="chart-zoom-level" class="muted" aria-live="polite">100%</span>
+</div>
+<p class="muted chart-pan-instruction">Right-click and drag to move around the chart.</p>
+<div class="chart-viewport">
+  <div id="pedigree-chart" data-chart="{{ chart_data|tojson|forceescape }}">
+    <p class="empty-state">Loading pedigree chart...</p>
+  </div>
+</div>
+<noscript><p class="empty-state">Enable JavaScript to view the pedigree chart, or use the generation list.</p></noscript>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='pedigree-chart.js') }}" defer></script>
+{% endblock %}

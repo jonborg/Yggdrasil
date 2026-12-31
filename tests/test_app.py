@@ -1,5 +1,7 @@
+import html
 import io
 import json
+import re
 import sqlite3
 import zipfile
 from contextlib import closing
@@ -29,6 +31,12 @@ def add_person(client, name, **details):
     )
     assert response.status_code == 302
     return int(response.headers["Location"].rsplit("/", 1)[1])
+
+
+def chart_payload(response):
+    match = re.search(rb'data-chart="([^"]+)"', response.data)
+    assert match
+    return json.loads(html.unescape(match.group(1).decode()))
 
 
 def test_app_rejects_nonlocal_hosts_and_missing_csrf(tmp_path):
@@ -100,6 +108,46 @@ def test_relationship_picker_is_alphabetical(tmp_path):
     assert response.data.index(amy_smith) < response.data.index(amy_jones)
 
 
+def test_profile_links_to_chart_and_generation_list(tmp_path):
+    _, client = make_client(tmp_path)
+    person_id = add_person(client, "Ada")
+
+    response = client.get(f"/people/{person_id}")
+
+    assert f'href="/people/{person_id}/tree">View pedigree chart'.encode() in response.data
+    assert (
+        f'href="/people/{person_id}/tree?view=list">View generation list'.encode()
+        in response.data
+    )
+    assert (
+        f'class="button button-primary" href="/people/{person_id}/tree?view=list"'.encode()
+        in response.data
+    )
+
+
+def test_pedigree_chart_includes_profile_photos(tmp_path):
+    app, client = make_client(tmp_path)
+    person_id = add_person(client, "Ada")
+    png_signature = b"\x89PNG\r\n\x1a\n"
+    upload = client.post(
+        f"/people/{person_id}/attachments",
+        data={
+            "category": "profile",
+            "file": (io.BytesIO(png_signature + b"photo"), "portrait.png"),
+        },
+        content_type="multipart/form-data",
+    )
+    assert upload.status_code == 302
+    with app.app_context():
+        attachment_id = Attachment.query.one().id
+
+    chart = chart_payload(client.get(f"/people/{person_id}/tree"))
+    node = next(node for node in chart["nodes"] if node["id"] == person_id)
+
+    assert node["photoUrl"] == f"/attachments/{attachment_id}"
+    assert client.get(node["photoUrl"]).data.startswith(png_signature)
+
+
 def test_family_list_can_sort_by_name_or_birth_date(tmp_path):
     _, client = make_client(tmp_path)
     youngest_id = add_person(client, "Ada", birth_date="1912-01-01")
@@ -150,6 +198,23 @@ def test_family_list_paginates_by_50_and_preserves_filters(tmp_path):
     assert b"Page 2 of 3" in filtered_page.data
     assert b"q=Person&amp;sort=name&amp;direction=desc&amp;page=1" in filtered_page.data
     assert b"q=Person&amp;sort=name&amp;direction=desc&amp;page=3" in filtered_page.data
+
+
+def test_person_search_ignores_case_accents_and_punctuation(tmp_path):
+    _, client = make_client(tmp_path)
+    add_person(
+        client,
+        "José",
+        middle_name="Anne-Marie",
+        last_name="O'Neil",
+    )
+
+    for search in ("jOsE", "Jose", "annemarie", "oneil"):
+        response = client.get(f"/?q={search}")
+        assert response.data.count(b'class="person-row"') == 1
+
+    punctuation_only = client.get("/?q=!!!")
+    assert b"No matches." in punctuation_only.data
 
 
 def test_date_inputs_store_formatted_dates_and_reject_invalid_values(tmp_path):
@@ -304,11 +369,136 @@ def test_tree_displays_thirty_generations(tmp_path):
         db.session.commit()
         child_id = child.id
 
-    response = client.get(f"/people/{child_id}/tree?generations=30")
+    response = client.get(
+        f"/people/{child_id}/tree?generations=30&view=list"
+    )
     assert response.status_code == 200
     assert b"Generation 30" in response.data
     assert b"30th generation" in response.data
     assert client.get(f"/people/{child_id}/tree?generations=31").status_code == 400
+
+
+def test_pedigree_chart_includes_ancestors_siblings_and_partner_edges(tmp_path):
+    _, client = make_client(tmp_path)
+    parent_one_id = add_person(client, "Parent One")
+    parent_two_id = add_person(client, "Parent Two")
+    person_id = add_person(client, "Selected Person")
+    full_sibling_id = add_person(client, "Full Sibling")
+    half_sibling_id = add_person(client, "Half Sibling")
+    descendant_id = add_person(client, "Child")
+    root_partner_id = add_person(client, "Selected Partner")
+    unrelated_id = add_person(client, "Unrelated")
+
+    for related_child_id, parent_id in (
+        (person_id, parent_one_id),
+        (person_id, parent_two_id),
+        (full_sibling_id, parent_one_id),
+        (full_sibling_id, parent_two_id),
+        (half_sibling_id, parent_one_id),
+    ):
+        client.post(
+            f"/people/{related_child_id}/relationships",
+            data={"relative_id": parent_id, "kind": "parent"},
+        )
+    client.post(
+        f"/people/{descendant_id}/relationships",
+        data={"relative_id": person_id, "kind": "parent"},
+    )
+    client.post(
+        f"/people/{parent_one_id}/relationships",
+        data={"relative_id": parent_two_id, "kind": "partner"},
+    )
+    client.post(
+        f"/people/{person_id}/relationships",
+        data={"relative_id": root_partner_id, "kind": "partner"},
+    )
+
+    response = client.get(f"/people/{person_id}/tree")
+    assert response.status_code == 200
+    assert b'type="submit">Show' not in response.data
+    chart = chart_payload(response)
+    nodes = {node["id"]: node for node in chart["nodes"]}
+
+    assert chart["direction"] == "ancestors"
+    assert set(chart["generations"][0]) == {
+        person_id,
+        full_sibling_id,
+        half_sibling_id,
+        root_partner_id,
+    }
+    assert {parent_one_id, parent_two_id}.issubset(nodes)
+    assert root_partner_id in nodes
+    assert descendant_id not in nodes
+    assert unrelated_id not in nodes
+    assert set(chart["siblings"]) == {full_sibling_id, half_sibling_id}
+    assert root_partner_id in chart["partners"]
+    assert [parent_one_id, person_id] in chart["parentEdges"]
+    assert [parent_one_id, half_sibling_id] in chart["parentEdges"]
+    assert nodes[parent_one_id]["generation"] > 0
+    assert sorted([parent_one_id, parent_two_id]) in chart["partnerEdges"]
+    assert sorted([person_id, root_partner_id]) in chart["partnerEdges"]
+
+
+def test_pedigree_chart_supports_descendants_and_generation_list(tmp_path):
+    _, client = make_client(tmp_path)
+    root_id = add_person(client, "Root")
+    sibling_id = add_person(client, "Sibling")
+    child_id = add_person(client, "Child")
+    grandchild_id = add_person(client, "Grandchild")
+    parent_id = add_person(client, "Parent")
+    grandparent_id = add_person(client, "Grandparent")
+    partner_id = add_person(client, "Partner")
+    unrelated_id = add_person(client, "Unrelated")
+
+    for child, parent in (
+        (root_id, parent_id),
+        (sibling_id, parent_id),
+        (child_id, root_id),
+        (grandchild_id, child_id),
+        (parent_id, grandparent_id),
+    ):
+        client.post(
+            f"/people/{child}/relationships",
+            data={"relative_id": parent, "kind": "parent"},
+        )
+    client.post(
+        f"/people/{root_id}/relationships",
+        data={"relative_id": partner_id, "kind": "partner"},
+    )
+
+    response = client.get(
+        f"/people/{root_id}/tree?direction=descendants&generations=2"
+    )
+    chart = chart_payload(response)
+    nodes = {node["id"]: node for node in chart["nodes"]}
+    assert chart["direction"] == "descendants"
+    assert child_id in nodes
+    assert grandchild_id not in nodes
+    assert sibling_id in nodes
+    assert parent_id not in nodes
+    assert grandparent_id not in nodes
+    assert partner_id in nodes
+    assert unrelated_id not in nodes
+    assert partner_id in chart["partners"]
+    assert [root_id, child_id] in chart["parentEdges"]
+    assert nodes[child_id]["generation"] > 0
+    assert nodes[sibling_id]["generation"] == 0
+    assert sorted([root_id, partner_id]) in chart["partnerEdges"]
+
+    generation_list = client.get(
+        f"/people/{root_id}/tree?direction=descendants&generations=2&view=list"
+    )
+    assert b"Descendants of Root" in generation_list.data
+    assert b'name="direction" value="descendants"' in generation_list.data
+    assert b"Sibling" in generation_list.data
+    assert b"Partner" in generation_list.data
+    assert b"View pedigree chart" in generation_list.data
+    assert (
+        f'href="/people/{sibling_id}/tree?direction=descendants&amp;generations=2&amp;view=list"'.encode()
+        in generation_list.data
+    )
+    assert client.get(f"/people/{root_id}/tree?generations=31").status_code == 400
+    assert client.get(f"/people/{root_id}/tree?direction=invalid").status_code == 400
 
 
 def test_gedcom_import_waits_for_confirmation_and_links_people(tmp_path):
