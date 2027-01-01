@@ -228,13 +228,14 @@ def _tree_generations(person, direction, generation_limit):
         next_generation = []
         for member in frontier:
             relatives = member.parents if direction == "ancestors" else member.children
-            for relative in relatives:
+            for relative in sorted(
+                relatives, key=lambda relative: relative.full_name.casefold()
+            ):
                 if relative.id not in visited:
                     visited.add(relative.id)
                     next_generation.append(relative)
         if not next_generation:
             break
-        next_generation.sort(key=lambda member: member.full_name.casefold())
         generations.append(next_generation)
         frontier = next_generation
     return generations
