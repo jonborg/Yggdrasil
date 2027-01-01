@@ -176,7 +176,7 @@
 
 <section class="panel">
   <h2>Photos &amp; family documents</h2>
-  <p class="muted">Add JPG, PNG, GIF, or WEBP photos and certificate scans, or PDF/DOCX documents. Files are copied into Yggdrasil and included in backups.</p>
+  <p class="muted">Add JPG, PNG, GIF, or WEBP photos (including identification card photos) and certificate scans, or PDF/DOCX documents. Files are copied into Yggdrasil and included in backups.</p>
   <form method="post" action="{{ url_for('main.add_attachment', person_id=person.id) }}" enctype="multipart/form-data" class="form-grid">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
     <label>What is it?

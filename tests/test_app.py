@@ -992,3 +992,39 @@ def test_certificate_scan_can_be_saved_as_an_image(tmp_path):
         attachment = Attachment.query.one()
         assert attachment.category == "birth_certificate"
         assert attachment.content_type == "image/png"
+
+
+def test_identification_card_photo_can_be_saved_but_documents_are_rejected(tmp_path):
+    app, client = make_client(tmp_path)
+    person_id = add_person(client, "Amelia")
+    page = client.get(f"/people/{person_id}")
+    assert b"Identification card photo" in page.data
+
+    response = client.post(
+        f"/people/{person_id}/attachments",
+        data={
+            "category": "identification_card",
+            "file": (io.BytesIO(b"\x89PNG\r\n\x1a\nidentification card"), "id-card.png"),
+        },
+        content_type="multipart/form-data",
+    )
+    assert response.status_code == 302
+    with app.app_context():
+        attachment = Attachment.query.one()
+        assert attachment.category == "identification_card"
+        assert attachment.label == "Identification card photo"
+        attachment_id = attachment.id
+    assert client.get(f"/attachments/{attachment_id}").data.startswith(b"\x89PNG")
+
+    response = client.post(
+        f"/people/{person_id}/attachments",
+        data={
+            "category": "identification_card",
+            "file": (io.BytesIO(b"%PDF-1.7 identification card"), "id-card.pdf"),
+        },
+        content_type="multipart/form-data",
+        follow_redirects=True,
+    )
+    assert b"Choose an image file for an identification card photo" in response.data
+    with app.app_context():
+        assert Attachment.query.count() == 1

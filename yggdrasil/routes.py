@@ -42,6 +42,7 @@ bp = Blueprint("main", __name__)
 
 DOCUMENT_CATEGORIES = {
     "profile": "Profile photo",
+    "identification_card": "Identification card photo",
     "birth_certificate": "Birth certificate",
     "baptism_certificate": "Baptism certificate",
     "marriage_certificate": "Marriage certificate",
@@ -296,6 +297,8 @@ def _validate_upload(upload, category):
     elif extension in DOCUMENT_TYPES:
         if category == "profile":
             raise ValueError("Choose an image file for a profile photo.")
+        if category == "identification_card":
+            raise ValueError("Choose an image file for an identification card photo.")
         content_type = DOCUMENT_TYPES[extension]
         if extension == ".pdf" and not content.startswith(b"%PDF-"):
             raise ValueError("The PDF file does not match its file type.")

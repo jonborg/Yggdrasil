@@ -12,8 +12,8 @@ locally.
 - Browse ancestor or descendant pedigree charts, including the selected
   person's siblings and partners, across up to 30 generations; switch to a
   generation list or search the family.
-- Attach profile photos and scanned or DOCX/PDF records (such as birth,
-  baptism, and marriage certificates) to a person.
+- Attach profile and identification card photos, and scanned or DOCX/PDF
+  records (such as birth, baptism, and marriage certificates) to a person.
 - Import a GEDCOM export from Geni or MyHeritage, including birth, baptism,
   death-place, and wedding details. Review possible matches before confirming.
 - Create and restore a backup containing the family database and attachments.
