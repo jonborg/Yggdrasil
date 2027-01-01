@@ -349,9 +349,13 @@ def person_suggestions():
     if not search:
         return jsonify(suggestions=[], total=0)
     people = _matching_people_by_name(Person.query.all(), search)
+    exclude_id = request.args.get("exclude_id", type=int)
+    if exclude_id is not None:
+        people = [person for person in people if person.id != exclude_id]
     people.sort(key=lambda person: person.full_name.casefold())
     suggestions = [
         {
+            "id": person.id,
             "name": person.full_name,
             "url": url_for("main.person_detail", person_id=person.id),
         }

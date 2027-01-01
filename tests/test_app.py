@@ -139,19 +139,29 @@ def test_multiple_wedding_events_are_shared_and_removed_with_partner_link(tmp_pa
         assert MarriageEvent.query.count() == 0
 
 
-def test_relationship_picker_is_alphabetical(tmp_path):
+def test_relationship_picker_uses_name_suggestions(tmp_path):
     _, client = make_client(tmp_path)
     person_id = add_person(client, "Zoe")
-    add_person(client, "Amy", middle_name="Bea", last_name="Smith")
-    add_person(client, "Amy", middle_name="Cora", last_name="Jones")
+    amy_smith_id = add_person(client, "Amy", middle_name="Bea", last_name="Smith")
+    amy_jones_id = add_person(client, "Amy", middle_name="Cora", last_name="Jones")
 
     response = client.get(f"/people/{person_id}")
 
     assert b'type="search"' not in response.data
-    assert b'name="relative_id"' in response.data
-    amy_jones = b"Amy Cora Jones"
-    amy_smith = b"Amy Bea Smith"
-    assert response.data.index(amy_smith) < response.data.index(amy_jones)
+    assert b'type="text"' in response.data
+    assert b'type="hidden" name="relative_id"' in response.data
+    assert f'data-exclude-person-id="{person_id}"'.encode() in response.data
+    assert b'<select name="relative_id"' not in response.data
+    assert b"family-list.js" in response.data
+
+    suggestions = client.get(
+        "/people/suggestions",
+        query_string={"q": "Amy", "exclude_id": person_id},
+    ).json
+    assert [item["id"] for item in suggestions["suggestions"]] == [
+        amy_smith_id,
+        amy_jones_id,
+    ]
 
 
 def test_profile_links_to_chart_and_generation_list(tmp_path):
@@ -294,6 +304,7 @@ def test_person_suggestions_match_names_and_link_to_profiles(tmp_path):
     assert response.json == {
         "suggestions": [
             {
+                "id": person_id,
                 "name": "José Anne-Marie O'Neil",
                 "url": f"/people/{person_id}",
             }
@@ -304,6 +315,11 @@ def test_person_suggestions_match_names_and_link_to_profiles(tmp_path):
         "suggestions": [],
         "total": 0,
     }
+    excluded_person = client.get(
+        "/people/suggestions",
+        query_string={"q": "O'Neil José", "exclude_id": person_id},
+    )
+    assert excluded_person.json == {"suggestions": [], "total": 0}
 
 
 def test_person_search_input_disables_history_and_exposes_suggestion_list(tmp_path):
