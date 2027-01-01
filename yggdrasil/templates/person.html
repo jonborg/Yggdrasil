@@ -38,6 +38,13 @@
       <label class="checkbox-label field-wide"><input type="checkbox" name="clear_birth_date" value="yes"> Clear existing birth date</label>
     {% endif %}
     <label>Birthplace <input name="birth_place" value="{{ person.birth_place }}"></label>
+    {% set baptism_date_input = person.baptism_date|date_input %}
+    <label>Baptism date <input type="date" name="baptism_date" value="{{ baptism_date_input }}"></label>
+    {% if person.baptism_date and not baptism_date_input %}
+      <p class="muted field-wide">Existing value "{{ person.baptism_date|display_date }}" is preserved until replaced or cleared.</p>
+      <label class="checkbox-label field-wide"><input type="checkbox" name="clear_baptism_date" value="yes"> Clear existing baptism date</label>
+    {% endif %}
+    <label>Place of baptism <input name="baptism_place" value="{{ person.baptism_place }}"></label>
     {% set death_date_input = person.death_date|date_input %}
     <label>Death date <input type="date" name="death_date" value="{{ death_date_input }}"></label>
     {% if person.death_date and not death_date_input %}
@@ -69,12 +76,44 @@
       <div>
         <h3>Partners</h3>
         {% for relative in partners %}
-          <div class="relation-item">
-            <a class="relative-link" href="{{ url_for('main.person_detail', person_id=relative.id) }}">{{ relative.full_name }}</a>
-            <form method="post" action="{{ url_for('main.remove_relationship', person_id=person.id) }}">
-              <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="relative_id" value="{{ relative.id }}"><input type="hidden" name="kind" value="partner">
-              <button class="button button-quiet" type="submit" aria-label="Remove {{ relative.full_name }} as a partner">Remove</button>
-            </form>
+          <div class="partner-entry">
+            <div class="relation-item">
+              <a class="relative-link" href="{{ url_for('main.person_detail', person_id=relative.id) }}">{{ relative.full_name }}</a>
+              <form method="post" action="{{ url_for('main.remove_relationship', person_id=person.id) }}">
+                <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="relative_id" value="{{ relative.id }}"><input type="hidden" name="kind" value="partner">
+                <button class="button button-quiet" type="submit" aria-label="Remove {{ relative.full_name }} as a partner">Remove</button>
+              </form>
+            </div>
+            <details class="marriage-events">
+              <summary>Wedding details ({{ marriages_by_partner[relative.id]|length }})</summary>
+              {% for event in marriages_by_partner[relative.id] %}
+                <div class="marriage-event">
+                  <form method="post" action="{{ url_for('main.edit_marriage_event', event_id=event.id) }}" class="marriage-event-form">
+                    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                    <input type="hidden" name="person_id" value="{{ person.id }}">
+                    {% set event_date_input = event.date|date_input %}
+                    <label>Wedding date <input type="date" name="date" value="{{ event_date_input }}"></label>
+                    <label>Wedding place <input name="place" value="{{ event.place }}" maxlength="240"></label>
+                    {% if event.date and not event_date_input %}
+                      <p class="muted field-wide">Existing value "{{ event.date|display_date }}" is preserved until replaced or cleared.</p>
+                      <label class="checkbox-label field-wide"><input type="checkbox" name="clear_date" value="yes"> Clear existing wedding date</label>
+                    {% endif %}
+                    <button class="button" type="submit">Save wedding</button>
+                  </form>
+                  <form method="post" action="{{ url_for('main.delete_marriage_event', event_id=event.id) }}">
+                    <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                    <input type="hidden" name="person_id" value="{{ person.id }}">
+                    <button class="button button-quiet" type="submit" aria-label="Remove wedding details with {{ relative.full_name }}">Remove</button>
+                  </form>
+                </div>
+              {% endfor %}
+              <form method="post" action="{{ url_for('main.add_marriage_event', person_id=person.id, partner_id=relative.id) }}" class="marriage-event-form">
+                <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
+                <label>Add wedding date <input type="date" name="date"></label>
+                <label>Add wedding place <input name="place" maxlength="240"></label>
+                <button class="button" type="submit">Add wedding</button>
+              </form>
+            </details>
           </div>
         {% else %}<p class="muted">No partners added yet.</p>{% endfor %}
       </div>

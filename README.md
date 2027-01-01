@@ -7,13 +7,15 @@ locally.
 ## What it does
 
 - Add and edit family members, their parents, children, and partners.
+- Record each person's baptism date and place, plus multiple wedding dates and
+  places shared by each pair of partners.
 - Browse ancestor or descendant pedigree charts, including the selected
   person's siblings and partners, across up to 30 generations; switch to a
   generation list or search the family.
 - Attach profile photos and scanned or DOCX/PDF records (such as birth,
   baptism, and marriage certificates) to a person.
-- Import a GEDCOM export from Geni or MyHeritage. Review possible matches and
-  the import preview before confirming.
+- Import a GEDCOM export from Geni or MyHeritage, including birth, baptism,
+  death-place, and wedding details. Review possible matches before confirming.
 - Create and restore a backup containing the family database and attachments.
 
 The app does not connect to Geni, MyHeritage, or a cloud service. Export a

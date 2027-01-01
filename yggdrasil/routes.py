@@ -21,13 +21,20 @@ from flask import (
     session,
     url_for,
 )
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 from werkzeug.utils import secure_filename
 
 from .dates import date_input_value, display_date, normalize_date_input, parse_full_date
 from .extensions import db
 from .gedcom import parse_gedcom
-from .models import Attachment, ImportBatch, Person, parent_child, partnership
+from .models import (
+    Attachment,
+    ImportBatch,
+    MarriageEvent,
+    Person,
+    parent_child,
+    partnership,
+)
 from .storage import create_backup, restore_backup, validate_backup
 
 bp = Blueprint("main", __name__)
@@ -62,6 +69,8 @@ PERSON_FIELDS = (
     "sex",
     "birth_date",
     "birth_place",
+    "baptism_date",
+    "baptism_place",
     "death_date",
     "death_place",
     "notes",
@@ -73,11 +82,13 @@ FIELD_LIMITS = {
     "sex": 20,
     "birth_date": 80,
     "birth_place": 240,
+    "baptism_date": 80,
+    "baptism_place": 240,
     "death_date": 80,
     "death_place": 240,
     "notes": 10_000,
 }
-DATE_FIELDS = {"birth_date", "death_date"}
+DATE_FIELDS = {"birth_date", "baptism_date", "death_date"}
 
 
 def _person_values(form, existing=None):
@@ -110,6 +121,26 @@ def _person_values(form, existing=None):
             setattr(existing, field, value)
         return existing
     return Person(**values)
+
+
+def _marriage_values(form, existing=None):
+    submitted_date = (form.get("date") or "").strip()
+    existing_date = existing.date if existing is not None else ""
+    if (
+        existing_date
+        and not submitted_date
+        and not date_input_value(existing_date)
+        and form.get("clear_date") != "yes"
+    ):
+        event_date = existing_date
+    else:
+        event_date = normalize_date_input(submitted_date)
+    place = (form.get("place") or "").strip()
+    if len(place) > 240:
+        raise ValueError("Wedding place must be 240 characters or fewer.")
+    if not event_date and not place:
+        raise ValueError("Enter a wedding date or place.")
+    return event_date, place
 
 
 @bp.app_template_filter("date_input")
@@ -381,13 +412,31 @@ def person_detail(person_id):
     )
     siblings = _sort_people_by_birth_date(siblings)
     children = _sort_people_by_birth_date(person.children)
+    partners = _all_partners(person)
+    marriages_by_partner = {partner.id: [] for partner in partners}
+    if marriages_by_partner:
+        events = MarriageEvent.query.filter(
+            or_(
+                MarriageEvent.person_one_id == person.id,
+                MarriageEvent.person_two_id == person.id,
+            )
+        ).order_by(MarriageEvent.id).all()
+        for event in events:
+            partner_id = (
+                event.person_two_id
+                if event.person_one_id == person.id
+                else event.person_one_id
+            )
+            if partner_id in marriages_by_partner:
+                marriages_by_partner[partner_id].append(event)
     return render_template(
         "person.html",
         person=person,
         relatives=relatives,
         siblings=siblings,
         children=children,
-        partners=_all_partners(person),
+        partners=partners,
+        marriages_by_partner=marriages_by_partner,
         categories=DOCUMENT_CATEGORIES,
     )
 
@@ -402,6 +451,61 @@ def edit_person(person_id):
         return redirect(url_for("main.person_detail", person_id=person.id))
     db.session.commit()
     flash("Family member details saved.", "success")
+    return redirect(url_for("main.person_detail", person_id=person.id))
+
+
+@bp.post("/people/<int:person_id>/partners/<int:partner_id>/marriages")
+def add_marriage_event(person_id, partner_id):
+    person = db.get_or_404(Person, person_id)
+    partner = db.get_or_404(Person, partner_id)
+    if partner not in _all_partners(person):
+        abort(404)
+    try:
+        event_date, place = _marriage_values(request.form)
+    except ValueError as error:
+        flash(str(error), "error")
+        return redirect(url_for("main.person_detail", person_id=person.id))
+    first_id, second_id = sorted((person.id, partner.id))
+    db.session.add(
+        MarriageEvent(
+            person_one_id=first_id,
+            person_two_id=second_id,
+            date=event_date,
+            place=place,
+        )
+    )
+    db.session.commit()
+    flash(f"Wedding details with {partner.full_name} were added.", "success")
+    return redirect(url_for("main.person_detail", person_id=person.id))
+
+
+@bp.post("/marriages/<int:event_id>/edit")
+def edit_marriage_event(event_id):
+    event = db.get_or_404(MarriageEvent, event_id)
+    person = db.get_or_404(Person, request.form.get("person_id", type=int))
+    if person.id not in {event.person_one_id, event.person_two_id}:
+        abort(404)
+    try:
+        event_date, place = _marriage_values(request.form, event)
+    except ValueError as error:
+        flash(str(error), "error")
+        return redirect(url_for("main.person_detail", person_id=person.id))
+    event.date = event_date
+    event.place = place
+    db.session.commit()
+    flash("Wedding details saved.", "success")
+    return redirect(url_for("main.person_detail", person_id=person.id))
+
+
+@bp.post("/marriages/<int:event_id>/delete")
+def delete_marriage_event(event_id):
+    event = db.get_or_404(MarriageEvent, event_id)
+    person = db.get_or_404(Person, request.form.get("person_id", type=int))
+    if person.id not in {event.person_one_id, event.person_two_id}:
+        abort(404)
+    db.session.delete(event)
+    db.session.commit()
+    flash("Wedding details were removed.", "success")
     return redirect(url_for("main.person_detail", person_id=person.id))
 
 
@@ -460,6 +564,14 @@ def remove_relationship(person_id):
     elif kind == "partner" and relative in _all_partners(person):
         first_id, second_id = sorted((person.id, relative.id))
         db.session.execute(
+            MarriageEvent.__table__.delete().where(
+                and_(
+                    MarriageEvent.person_one_id == first_id,
+                    MarriageEvent.person_two_id == second_id,
+                )
+            )
+        )
+        db.session.execute(
             partnership.delete().where(
                 partnership.c.person_id == first_id,
                 partnership.c.partner_id == second_id,
@@ -481,6 +593,14 @@ def delete_person(person_id):
     db.session.execute(
         parent_child.delete().where(
             or_(parent_child.c.parent_id == person.id, parent_child.c.child_id == person.id)
+        )
+    )
+    db.session.execute(
+        MarriageEvent.__table__.delete().where(
+            or_(
+                MarriageEvent.person_one_id == person.id,
+                MarriageEvent.person_two_id == person.id,
+            )
         )
     )
     db.session.execute(
@@ -771,6 +891,8 @@ def confirm_import(batch_id):
                 "sex",
                 "birth_date",
                 "birth_place",
+                "baptism_date",
+                "baptism_place",
                 "death_date",
                 "death_place",
             ):
@@ -796,6 +918,8 @@ def confirm_import(batch_id):
                         "sex",
                         "birth_date",
                         "birth_place",
+                        "baptism_date",
+                        "baptism_place",
                         "death_date",
                         "death_place",
                     )
@@ -828,6 +952,18 @@ def confirm_import(batch_id):
                                     person_id=first_id, partner_id=second_id
                                 )
                             )
+                        for imported_event in family.get("marriages", []):
+                            event_date = display_date(imported_event.get("date", ""))
+                            place = imported_event.get("place", "")
+                            if event_date or place:
+                                db.session.add(
+                                    MarriageEvent(
+                                        person_one_id=first_id,
+                                        person_two_id=second_id,
+                                        date=event_date,
+                                        place=place,
+                                    )
+                                )
         for parent in linked_partners:
             for child in linked_children:
                 if parent.id != child.id and parent not in child.parents:

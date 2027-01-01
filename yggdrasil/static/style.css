@@ -85,6 +85,13 @@ input[type="file"] { padding: .4rem; }
 .relative-link { display: block; margin: .25rem 0; }
 .relation-item { display: flex; align-items: center; justify-content: space-between; gap: .35rem; }
 .relation-item .button { min-height: 32px; padding: .3rem .5rem; font-size: .82rem; }
+.partner-entry { padding: .25rem 0 .7rem; border-bottom: 1px solid var(--line); }
+.marriage-events { margin: .35rem 0 0 .5rem; }
+.marriage-events summary { color: var(--muted); font-size: .88rem; cursor: pointer; }
+.marriage-event { display: flex; align-items: end; gap: .5rem; margin: .65rem 0; }
+.marriage-event-form { display: flex; align-items: end; flex: 1; flex-wrap: wrap; gap: .55rem; }
+.marriage-event-form label { flex: 1; min-width: 135px; }
+.marriage-event-form .field-wide { flex-basis: 100%; }
 .relationship-form { align-items: end; padding-top: 1rem; border-top: 1px solid var(--line); }
 .relationship-form label { flex: 1; min-width: 180px; }
 .attachments-list { margin-top: 1rem; }

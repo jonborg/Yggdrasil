@@ -10,6 +10,8 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
+from sqlalchemy import create_engine
+
 from .extensions import db
 from .models import Attachment, Person
 
@@ -116,19 +118,25 @@ def validate_backup(backup_path):
                             "SELECT name FROM sqlite_master WHERE type = 'table'"
                         )
                     }
+                    schema_version = connection.execute(
+                        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations"
+                    ).fetchone()[0]
+                    person_columns = {
+                        "id",
+                        "first_name",
+                        "middle_name",
+                        "last_name",
+                        "sex",
+                        "birth_date",
+                        "birth_place",
+                        "death_date",
+                        "death_place",
+                        "notes",
+                    }
+                    if schema_version >= 2:
+                        person_columns.update({"baptism_date", "baptism_place"})
                     required_columns = {
-                        "person": {
-                            "id",
-                            "first_name",
-                            "middle_name",
-                            "last_name",
-                            "sex",
-                            "birth_date",
-                            "birth_place",
-                            "death_date",
-                            "death_place",
-                            "notes",
-                        },
+                        "person": person_columns,
                         "attachment": {
                             "id",
                             "person_id",
@@ -144,6 +152,14 @@ def validate_backup(backup_path):
                         "import_batch": {"id", "source_name", "payload", "warnings", "created_at"},
                         "schema_migrations": {"version", "applied_at"},
                     }
+                    if schema_version >= 2:
+                        required_columns["marriage_event"] = {
+                            "id",
+                            "person_one_id",
+                            "person_two_id",
+                            "date",
+                            "place",
+                        }
                     if not set(required_columns).issubset(tables):
                         raise ValueError("The backup database is missing required tables.")
                     for table, expected_columns in required_columns.items():
@@ -160,9 +176,33 @@ def validate_backup(backup_path):
                         ("partnership", "person_id", "person", "id"),
                         ("partnership", "partner_id", "person", "id"),
                     }
+                    if schema_version >= 2:
+                        required_foreign_keys.update(
+                            {
+                                (
+                                    "marriage_event",
+                                    "person_one_id",
+                                    "partnership",
+                                    "person_id",
+                                ),
+                                (
+                                    "marriage_event",
+                                    "person_two_id",
+                                    "partnership",
+                                    "partner_id",
+                                ),
+                            }
+                        )
+                    relationship_tables = (
+                        "attachment",
+                        "parent_child",
+                        "partnership",
+                    )
+                    if schema_version >= 2:
+                        relationship_tables += ("marriage_event",)
                     actual_foreign_keys = {
                         (table, row[3], row[2], row[4])
-                        for table in ("attachment", "parent_child", "partnership")
+                        for table in relationship_tables
                         for row in connection.execute(f"PRAGMA foreign_key_list({table})")
                     }
                     if not required_foreign_keys.issubset(actual_foreign_keys):
@@ -174,17 +214,16 @@ def validate_backup(backup_path):
                         row[0]
                         for row in connection.execute("SELECT stored_name FROM attachment")
                     }
-                    schema_version = connection.execute(
-                        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations"
-                    ).fetchone()[0]
             except sqlite3.DatabaseError as error:
                 raise ValueError("The backup database could not be opened.") from error
             required_tables = {"person", "attachment", "parent_child", "partnership"}
+            if schema_version >= 2:
+                required_tables.add("marriage_event")
             if integrity != "ok" or not required_tables.issubset(tables):
                 raise ValueError("The backup database is incomplete or damaged.")
             from .migrations import MIGRATIONS
 
-            if schema_version != max(MIGRATIONS):
+            if schema_version < 1 or schema_version > max(MIGRATIONS):
                 raise ValueError("The backup database schema is incompatible with this version.")
             if not isinstance(manifest.get("people_count"), int) or not isinstance(
                 manifest.get("attachment_count"), int
@@ -216,6 +255,13 @@ def restore_backup(app, backup_path):
                 if info.filename.startswith("media/"):
                     destination = staged_media / PurePosixPath(info.filename).name
                     destination.write_bytes(archive.read(info))
+        from .migrations import upgrade_schema
+
+        staged_engine = create_engine(f"sqlite:///{staged_db.as_posix()}")
+        try:
+            upgrade_schema(staged_engine)
+        finally:
+            staged_engine.dispose()
 
         old_media = data_dir / f".media-old-{uuid.uuid4().hex}"
         db.session.remove()

@@ -4,6 +4,12 @@ import re
 LINE_RE = re.compile(r"^(\d+)\s+(?:(@[^@]+@)\s+)?([A-Za-z0-9_]+)(?:\s+(.*))?$")
 KNOWN_EVENT_FIELDS = {"BIRT", "DEAT", "MARR", "CHR", "BAPM", "BURI"}
 UNSUPPORTED_FIELDS = {"NOTE", "OCCU", "EDUC", "RESI", "OBJE", "SOUR"}
+INDIVIDUAL_EVENTS = {
+    "BIRT": ("birth_date", "birth_place"),
+    "DEAT": ("death_date", "death_place"),
+    "CHR": ("baptism_date", "baptism_place"),
+    "BAPM": ("baptism_date", "baptism_place"),
+}
 
 
 def _name_parts(value):
@@ -65,6 +71,8 @@ def parse_gedcom(contents):
                         "sex": "",
                         "birth_date": "",
                         "birth_place": "",
+                        "baptism_date": "",
+                        "baptism_place": "",
                         "death_date": "",
                         "death_place": "",
                     }
@@ -76,7 +84,11 @@ def parse_gedcom(contents):
                     warnings.add(f"Line {line_number}: a duplicate family record was ignored.")
                     current_kind = None
                 else:
-                    families[current_id] = {"partners": [], "children": []}
+                    families[current_id] = {
+                        "partners": [],
+                        "children": [],
+                        "marriages": [],
+                    }
             continue
 
         if current_kind == "INDI" and current_id in people:
@@ -93,21 +105,21 @@ def parse_gedcom(contents):
                     warnings.add("Some service-specific GEDCOM fields are not imported.")
             elif level == 2 and current_event:
                 if tag == "DATE":
-                    if current_event in {"BIRT", "DEAT"}:
-                        target = "birth_date" if current_event == "BIRT" else "death_date"
-                        person[target] = value[:80]
+                    if current_event in INDIVIDUAL_EVENTS:
+                        person[INDIVIDUAL_EVENTS[current_event][0]] = value[:80]
                     else:
                         warnings.add(f"Some {current_event} dates are not imported.")
                 elif tag == "PLAC":
-                    if current_event in {"BIRT", "DEAT"}:
-                        target = "birth_place" if current_event == "BIRT" else "death_place"
-                        person[target] = value[:240]
+                    if current_event in INDIVIDUAL_EVENTS:
+                        person[INDIVIDUAL_EVENTS[current_event][1]] = value[:240]
                     else:
                         warnings.add(f"Some {current_event} places are not imported.")
         elif current_kind == "FAM" and current_id in families:
             if level == 1:
                 family = families[current_id]
                 current_event = tag if tag == "MARR" else None
+                if current_event:
+                    family["marriages"].append({"date": "", "place": ""})
                 if tag in {"HUSB", "WIFE", "PART"} and value:
                     family["partners"].append(value)
                 elif tag == "CHIL" and value:
@@ -115,7 +127,9 @@ def parse_gedcom(contents):
                 elif tag in UNSUPPORTED_FIELDS:
                     warnings.add(f"Some family {tag} data is not imported.")
             elif level == 2 and current_event == "MARR" and tag in {"DATE", "PLAC"}:
-                warnings.add("Marriage dates and places are not imported.")
+                target = "date" if tag == "DATE" else "place"
+                limit = 80 if tag == "DATE" else 240
+                families[current_id]["marriages"][-1][target] = value[:limit]
 
     if not people:
         raise ValueError("This file did not contain any individual records.")
