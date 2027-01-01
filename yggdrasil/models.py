@@ -26,6 +26,8 @@ class Person(db.Model):
     sex = db.Column(db.String(20), nullable=False, default="")
     birth_date = db.Column(db.String(80), nullable=False, default="")
     birth_place = db.Column(db.String(240), nullable=False, default="")
+    baptism_date = db.Column(db.String(80), nullable=False, default="")
+    baptism_place = db.Column(db.String(240), nullable=False, default="")
     death_date = db.Column(db.String(80), nullable=False, default="")
     death_place = db.Column(db.String(240), nullable=False, default="")
     notes = db.Column(db.Text, nullable=False, default="")
@@ -74,6 +76,22 @@ class Person(db.Model):
     @property
     def profile_image(self):
         return next((item for item in self.attachments if item.category == "profile"), None)
+
+
+class MarriageEvent(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    person_one_id = db.Column(db.Integer, nullable=False)
+    person_two_id = db.Column(db.Integer, nullable=False)
+    date = db.Column(db.String(80), nullable=False, default="")
+    place = db.Column(db.String(240), nullable=False, default="")
+    __table_args__ = (
+        db.ForeignKeyConstraint(
+            ["person_one_id", "person_two_id"],
+            ["partnership.person_id", "partnership.partner_id"],
+            name="fk_marriage_event_partnership",
+        ),
+        db.CheckConstraint("person_one_id < person_two_id", name="ck_marriage_event_pair_order"),
+    )
 
 
 class Attachment(db.Model):

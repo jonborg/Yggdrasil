@@ -6,10 +6,12 @@ import sqlite3
 import zipfile
 from contextlib import closing
 
+from sqlalchemy import text
+
 from yggdrasil import create_app
 from yggdrasil.extensions import db
-from yggdrasil.models import Attachment, Person
-from yggdrasil.storage import validate_backup
+from yggdrasil.models import Attachment, MarriageEvent, Person
+from yggdrasil.storage import restore_backup, validate_backup
 
 
 def make_client(tmp_path):
@@ -91,6 +93,50 @@ def test_family_relationship_can_be_removed(tmp_path):
         parent = db.session.get(Person, parent_id)
         child = db.session.get(Person, child_id)
         assert parent not in child.parents
+
+
+def test_multiple_wedding_events_are_shared_and_removed_with_partner_link(tmp_path):
+    app, client = make_client(tmp_path)
+    person_id = add_person(client, "Ada")
+    partner_id = add_person(client, "Charles")
+    client.post(
+        f"/people/{person_id}/relationships",
+        data={"relative_id": partner_id, "kind": "partner"},
+    )
+
+    client.post(
+        f"/people/{person_id}/partners/{partner_id}/marriages",
+        data={"date": "1843-07-08", "place": "London"},
+    )
+    client.post(
+        f"/people/{partner_id}/partners/{person_id}/marriages",
+        data={"date": "1850-05-01", "place": "Bath"},
+    )
+    with app.app_context():
+        events = MarriageEvent.query.order_by(MarriageEvent.id).all()
+        assert [(event.date, event.place) for event in events] == [
+            ("1843/07/08", "London"),
+            ("1850/05/01", "Bath"),
+        ]
+        second_event_id = events[1].id
+
+    assert b"Wedding details (2)" in client.get(f"/people/{person_id}").data
+    assert b"Wedding details (2)" in client.get(f"/people/{partner_id}").data
+
+    client.post(
+        f"/marriages/{second_event_id}/edit",
+        data={"person_id": person_id, "date": "1851-06-02", "place": "Oxford"},
+    )
+    with app.app_context():
+        event = db.session.get(MarriageEvent, second_event_id)
+        assert (event.date, event.place) == ("1851/06/02", "Oxford")
+
+    client.post(
+        f"/people/{person_id}/relationships/remove",
+        data={"relative_id": partner_id, "kind": "partner"},
+    )
+    with app.app_context():
+        assert MarriageEvent.query.count() == 0
 
 
 def test_relationship_picker_is_alphabetical(tmp_path):
@@ -223,16 +269,21 @@ def test_date_inputs_store_formatted_dates_and_reject_invalid_values(tmp_path):
         client,
         "Dated",
         birth_date="1815-12-10",
+        baptism_date="1816-01-02",
+        baptism_place="St Mary's Church",
         death_date="1880-01-02",
     )
 
     with app.app_context():
         person = db.session.get(Person, person_id)
         assert person.birth_date == "1815/12/10"
+        assert person.baptism_date == "1816/01/02"
+        assert person.baptism_place == "St Mary's Church"
         assert person.death_date == "1880/01/02"
 
     profile = client.get(f"/people/{person_id}")
     assert b'type="date" name="birth_date" value="1815-12-10"' in profile.data
+    assert b'type="date" name="baptism_date" value="1816-01-02"' in profile.data
     assert b'Born 1815/12/10' in profile.data
     assert b'type="date" name="death_date" value="1880-01-02"' in profile.data
 
@@ -252,6 +303,7 @@ def test_edit_preserves_partial_dates_until_replaced_or_cleared(tmp_path):
         person = Person(
             first_name="Legacy",
             birth_date="1912",
+            baptism_date="ABT 1913",
             death_date="ABT 1980",
         )
         db.session.add(person)
@@ -261,17 +313,20 @@ def test_edit_preserves_partial_dates_until_replaced_or_cleared(tmp_path):
     profile = client.get(f"/people/{person_id}")
     assert b'value=""' in profile.data
     assert b'Existing value "1912" is preserved' in profile.data
+    assert b'Existing value "ABT 1913" is preserved' in profile.data
     assert b'Existing value "ABT 1980" is preserved' in profile.data
 
     edit_data = {
         "first_name": "Legacy",
         "birth_date": "",
+        "baptism_date": "",
         "death_date": "",
     }
     client.post(f"/people/{person_id}/edit", data=edit_data)
     with app.app_context():
         person = db.session.get(Person, person_id)
         assert person.birth_date == "1912"
+        assert person.baptism_date == "ABT 1913"
         assert person.death_date == "ABT 1980"
 
     client.post(
@@ -281,6 +336,7 @@ def test_edit_preserves_partial_dates_until_replaced_or_cleared(tmp_path):
     with app.app_context():
         person = db.session.get(Person, person_id)
         assert person.birth_date == ""
+        assert person.baptism_date == "ABT 1913"
         assert person.death_date == "ABT 1980"
 
 
@@ -511,6 +567,11 @@ def test_gedcom_import_waits_for_confirmation_and_links_people(tmp_path):
 1 BIRT
 2 DATE 10 DEC 1815
 2 PLAC London
+1 BAPM
+2 DATE 03 MAR 1816
+2 PLAC St Mary's Church
+1 DEAT
+2 PLAC Paris
 0 @I2@ INDI
 1 NAME Charles /Babbage/
 0 @I3@ INDI
@@ -519,6 +580,12 @@ def test_gedcom_import_waits_for_confirmation_and_links_people(tmp_path):
 1 HUSB @I1@
 1 WIFE @I2@
 1 CHIL @I3@
+1 MARR
+2 DATE 08 JUL 1843
+2 PLAC London
+1 MARR
+2 DATE 01 MAY 1850
+2 PLAC Bath
 0 TRLR
 """
     response = client.post(
@@ -548,8 +615,15 @@ def test_gedcom_import_waits_for_confirmation_and_links_people(tmp_path):
         charles = Person.query.filter_by(first_name="Charles").one()
         byron = Person.query.filter_by(first_name="Byron").one()
         assert ada.birth_date == "1815/12/10"
+        assert ada.baptism_date == "1816/03/03"
+        assert ada.baptism_place == "St Mary's Church"
+        assert ada.death_place == "Paris"
         assert charles in ada.partners or charles in ada.partnered_by
         assert ada in byron.parents
+        assert [
+            (event.date, event.place)
+            for event in MarriageEvent.query.order_by(MarriageEvent.id)
+        ] == [("1843/07/08", "London"), ("1850/05/01", "Bath")]
 
 
 def test_gedcom_import_does_not_suggest_matching_conflicting_birth_dates(tmp_path):
@@ -617,6 +691,86 @@ def test_attachment_upload_and_backup_restore(tmp_path):
     assert restored.status_code == 302
     assert client.get(f"/people/{person_id}").status_code == 200
     assert client.get(f"/attachments/{attachment_id}").data.startswith(b"\x89PNG")
+
+
+def test_legacy_backup_is_migrated_when_restored(tmp_path):
+    database_path = tmp_path / "legacy.sqlite3"
+    with sqlite3.connect(database_path) as connection:
+        connection.executescript(
+            """
+            CREATE TABLE person (
+                id INTEGER PRIMARY KEY,
+                first_name VARCHAR(120) NOT NULL,
+                middle_name VARCHAR(120) NOT NULL,
+                last_name VARCHAR(120) NOT NULL,
+                sex VARCHAR(20) NOT NULL,
+                birth_date VARCHAR(80) NOT NULL,
+                birth_place VARCHAR(240) NOT NULL,
+                death_date VARCHAR(80) NOT NULL,
+                death_place VARCHAR(240) NOT NULL,
+                notes TEXT NOT NULL
+            );
+            CREATE TABLE attachment (
+                id INTEGER PRIMARY KEY,
+                person_id INTEGER NOT NULL REFERENCES person(id),
+                category VARCHAR(32) NOT NULL,
+                label VARCHAR(160) NOT NULL,
+                original_name VARCHAR(255) NOT NULL,
+                stored_name VARCHAR(80) NOT NULL UNIQUE,
+                content_type VARCHAR(120) NOT NULL,
+                created_at DATETIME NOT NULL
+            );
+            CREATE TABLE parent_child (
+                parent_id INTEGER NOT NULL REFERENCES person(id),
+                child_id INTEGER NOT NULL REFERENCES person(id),
+                PRIMARY KEY (parent_id, child_id),
+                CHECK (parent_id != child_id)
+            );
+            CREATE TABLE partnership (
+                person_id INTEGER NOT NULL REFERENCES person(id),
+                partner_id INTEGER NOT NULL REFERENCES person(id),
+                PRIMARY KEY (person_id, partner_id),
+                CHECK (person_id < partner_id)
+            );
+            CREATE TABLE import_batch (
+                id VARCHAR(32) PRIMARY KEY,
+                source_name VARCHAR(255) NOT NULL,
+                payload TEXT NOT NULL,
+                warnings TEXT NOT NULL,
+                created_at DATETIME NOT NULL
+            );
+            CREATE TABLE schema_migrations (
+                version INTEGER PRIMARY KEY,
+                applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            );
+            INSERT INTO person VALUES (
+                7, 'Legacy', '', 'Member', '', '', '', '', '', ''
+            );
+            INSERT INTO schema_migrations (version) VALUES (1);
+            """
+        )
+    backup_path = tmp_path / "legacy-backup.zip"
+    with zipfile.ZipFile(backup_path, "w") as archive:
+        archive.write(database_path, "database.sqlite3")
+        archive.writestr(
+            "manifest.json",
+            json.dumps(
+                {"format_version": 1, "people_count": 1, "attachment_count": 0}
+            ),
+        )
+
+    app, client = make_client(tmp_path / "current")
+    assert validate_backup(backup_path)["people_count"] == 1
+    with app.app_context():
+        restore_backup(app, backup_path)
+        person = db.session.get(Person, 7)
+        assert person.baptism_date == ""
+        assert person.baptism_place == ""
+        assert MarriageEvent.query.count() == 0
+        assert db.session.execute(
+            text("SELECT MAX(version) FROM schema_migrations")
+        ).scalar_one() == 2
+    assert client.get("/people/7").status_code == 200
 
 
 def test_backup_with_incompatible_schema_is_rejected(tmp_path):
