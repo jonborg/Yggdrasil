@@ -14,6 +14,7 @@ from flask import (
     abort,
     current_app,
     flash,
+    jsonify,
     redirect,
     render_template,
     request,
@@ -57,6 +58,7 @@ DOCUMENT_TYPES = {".pdf": "application/pdf", ".docx": "application/vnd.openxmlfo
 MAX_ATTACHMENT_SIZE = 128 * 1024 * 1024
 MAX_GEDCOM_SIZE = 128 * 1024 * 1024
 PEOPLE_PER_PAGE = 50
+PERSON_SUGGESTION_LIMIT = 10
 STORED_NAME_RE = re.compile(r"[a-f0-9]{32}\.(?:jpg|jpeg|png|gif|webp|pdf|docx)$")
 MONTH_NUMBERS = {
     "JAN": 1, "FEB": 2, "MAR": 3, "APR": 4, "MAY": 5, "JUN": 6,
@@ -317,6 +319,47 @@ def _normalize_person_search(value):
     )
 
 
+def _matching_people_by_name(people, search):
+    normalized_search_terms = []
+    for term in search.split():
+        normalized_term = _normalize_person_search(term)
+        if normalized_term:
+            normalized_search_terms.append(normalized_term)
+    return [
+        person
+        for person in people
+        if normalized_search_terms
+        and all(
+            any(
+                term in _normalize_person_search(name_part)
+                for name_part in (
+                    person.first_name,
+                    person.middle_name,
+                    person.last_name,
+                )
+            )
+            for term in normalized_search_terms
+        )
+    ]
+
+
+@bp.get("/people/suggestions")
+def person_suggestions():
+    search = (request.args.get("q") or "").strip()
+    if not search:
+        return jsonify(suggestions=[], total=0)
+    people = _matching_people_by_name(Person.query.all(), search)
+    people.sort(key=lambda person: person.full_name.casefold())
+    suggestions = [
+        {
+            "name": person.full_name,
+            "url": url_for("main.person_detail", person_id=person.id),
+        }
+        for person in people[:PERSON_SUGGESTION_LIMIT]
+    ]
+    return jsonify(suggestions=suggestions, total=len(people))
+
+
 @bp.get("/")
 def home():
     search = (request.args.get("q") or "").strip()
@@ -335,20 +378,7 @@ def home():
 
     people = Person.query.all()
     if search:
-        normalized_search = _normalize_person_search(search)
-        people = [
-            person
-            for person in people
-            if normalized_search
-            and any(
-                normalized_search in _normalize_person_search(name_part)
-                for name_part in (
-                    person.first_name,
-                    person.middle_name,
-                    person.last_name,
-                )
-            )
-        ]
+        people = _matching_people_by_name(people, search)
     matching_total = len(people)
     pages = max(1, (matching_total + PEOPLE_PER_PAGE - 1) // PEOPLE_PER_PAGE)
     if page > pages:
