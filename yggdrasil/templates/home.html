@@ -28,8 +28,23 @@
   <div class="section-heading">
     <h2>Browse people</h2>
     <form method="get" action="{{ url_for('main.home') }}" class="search-form">
-      <label class="sr-only" for="people-search">Search names</label>
-      <input id="people-search" name="q" value="{{ search }}" placeholder="Search names">
+      <div class="search-autocomplete">
+        <label class="sr-only" for="people-search">Search names</label>
+        <input
+          id="people-search"
+          name="q"
+          value="{{ search }}"
+          placeholder="Search names"
+          autocomplete="off"
+          role="combobox"
+          aria-autocomplete="list"
+          aria-expanded="false"
+          aria-controls="people-suggestions"
+          data-suggestions-url="{{ url_for('main.person_suggestions') }}"
+        >
+        <ul id="people-suggestions" class="search-suggestions" role="listbox" hidden></ul>
+        <span id="people-search-status" class="sr-only" aria-live="polite"></span>
+      </div>
       <label class="sr-only" for="people-sort">Sort by</label>
       <select id="people-sort" name="sort">
         <option value="name" {% if sort_by == "name" %}selected{% endif %}>Alphabetical</option>

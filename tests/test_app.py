@@ -259,8 +259,62 @@ def test_person_search_ignores_case_accents_and_punctuation(tmp_path):
         response = client.get(f"/?q={search}")
         assert response.data.count(b'class="person-row"') == 1
 
+    for search in (
+        "O'Neil José",
+        "oneil anne",
+        "ANN jos",
+        "é oneil jose",
+        "oneil anne jose",
+    ):
+        response = client.get(f"/?q={search}")
+        assert response.data.count(b'class="person-row"') == 1
+
+    no_match = client.get("/?q=jose+smith")
+    assert b"No matches." in no_match.data
+
     punctuation_only = client.get("/?q=!!!")
     assert b"No matches." in punctuation_only.data
+
+
+def test_person_suggestions_match_names_and_link_to_profiles(tmp_path):
+    _, client = make_client(tmp_path)
+    person_id = add_person(
+        client,
+        "José",
+        middle_name="Anne-Marie",
+        last_name="O'Neil",
+    )
+    add_person(client, "Jo", middle_name="Bea", last_name="Smith")
+
+    response = client.get(
+        "/people/suggestions",
+        query_string={"q": "O'Neil Jose"},
+    )
+
+    assert response.json == {
+        "suggestions": [
+            {
+                "name": "José Anne-Marie O'Neil",
+                "url": f"/people/{person_id}",
+            }
+        ],
+        "total": 1,
+    }
+    assert client.get("/people/suggestions").json == {
+        "suggestions": [],
+        "total": 0,
+    }
+
+
+def test_person_search_input_disables_history_and_exposes_suggestion_list(tmp_path):
+    _, client = make_client(tmp_path)
+
+    response = client.get("/")
+
+    assert b'autocomplete="off"' in response.data
+    assert b'role="combobox"' in response.data
+    assert b'id="people-suggestions" class="search-suggestions" role="listbox"' in response.data
+    assert client.get("/static/family-list.js").status_code == 200
 
 
 def test_date_inputs_store_formatted_dates_and_reject_invalid_values(tmp_path):
