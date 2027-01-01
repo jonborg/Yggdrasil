@@ -994,6 +994,28 @@ def test_certificate_scan_can_be_saved_as_an_image(tmp_path):
         assert attachment.content_type == "image/png"
 
 
+def test_death_certificate_option_can_be_saved(tmp_path):
+    app, client = make_client(tmp_path)
+    person_id = add_person(client, "Amelia")
+    page = client.get(f"/people/{person_id}")
+    assert b"Death certificate" in page.data
+
+    response = client.post(
+        f"/people/{person_id}/attachments",
+        data={
+            "category": "death_certificate",
+            "file": (io.BytesIO(b"%PDF-1.7 death certificate"), "death-certificate.pdf"),
+        },
+        content_type="multipart/form-data",
+    )
+
+    assert response.status_code == 302
+    with app.app_context():
+        attachment = Attachment.query.one()
+        assert attachment.category == "death_certificate"
+        assert attachment.label == "Death certificate"
+
+
 def test_identification_card_photo_can_be_saved_but_documents_are_rejected(tmp_path):
     app, client = make_client(tmp_path)
     person_id = add_person(client, "Amelia")

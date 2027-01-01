@@ -46,6 +46,7 @@ DOCUMENT_CATEGORIES = {
     "birth_certificate": "Birth certificate",
     "baptism_certificate": "Baptism certificate",
     "marriage_certificate": "Marriage certificate",
+    "death_certificate": "Death certificate",
     "other": "Other document",
 }
 IMAGE_TYPES = {
