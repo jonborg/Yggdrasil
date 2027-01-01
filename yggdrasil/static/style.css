@@ -129,6 +129,7 @@ input[type="file"] { padding: .4rem; }
 #pedigree-chart svg.is-panning { cursor: grabbing; }
 .chart-parent-edge, .chart-partner-edge, .chart-sibling-edge { fill: none; stroke-width: 2; vector-effect: non-scaling-stroke; }
 .chart-parent-edge { stroke: #71877a; }
+.chart-parent-edge.is-highlighted { stroke: var(--brand-dark); stroke-width: 4; }
 .chart-partner-edge { stroke: #9a6d36; stroke-dasharray: 6 4; }
 .chart-sibling-edge { stroke: #527b9a; }
 .chart-person rect { fill: #fff; stroke: #9caea2; stroke-width: 1.5; vector-effect: non-scaling-stroke; }

@@ -434,6 +434,62 @@ def test_tree_displays_thirty_generations(tmp_path):
     assert client.get(f"/people/{child_id}/tree?generations=31").status_code == 400
 
 
+def test_pedigree_chart_groups_people_by_parent_child_relationships(tmp_path):
+    _, client = make_client(tmp_path)
+    root_id = add_person(client, "Root")
+    ancestor_one_id = add_person(client, "A Ancestor")
+    ancestor_two_id = add_person(client, "Z Ancestor")
+    ancestor_one_first_id = add_person(client, "A Ancestor One Grandparent")
+    ancestor_one_second_id = add_person(client, "Z Ancestor One Grandparent")
+    ancestor_two_first_id = add_person(client, "B Ancestor Two Grandparent")
+    ancestor_two_second_id = add_person(client, "M Ancestor Two Grandparent")
+    descendant_one_id = add_person(client, "A Descendant")
+    descendant_two_id = add_person(client, "Z Descendant")
+    descendant_one_first_id = add_person(client, "A Descendant One Grandchild")
+    descendant_one_second_id = add_person(client, "Z Descendant One Grandchild")
+    descendant_two_first_id = add_person(client, "B Descendant Two Grandchild")
+    descendant_two_second_id = add_person(client, "M Descendant Two Grandchild")
+
+    for child_id, parent_id in (
+        (root_id, ancestor_one_id),
+        (root_id, ancestor_two_id),
+        (ancestor_one_id, ancestor_one_first_id),
+        (ancestor_one_id, ancestor_one_second_id),
+        (ancestor_two_id, ancestor_two_first_id),
+        (ancestor_two_id, ancestor_two_second_id),
+        (descendant_one_id, root_id),
+        (descendant_two_id, root_id),
+        (descendant_one_first_id, descendant_one_id),
+        (descendant_one_second_id, descendant_one_id),
+        (descendant_two_first_id, descendant_two_id),
+        (descendant_two_second_id, descendant_two_id),
+    ):
+        client.post(
+            f"/people/{child_id}/relationships",
+            data={"relative_id": parent_id, "kind": "parent"},
+        )
+
+    ancestors = chart_payload(
+        client.get(f"/people/{root_id}/tree?generations=3")
+    )
+    descendants = chart_payload(
+        client.get(f"/people/{root_id}/tree?direction=descendants&generations=3")
+    )
+
+    assert ancestors["generations"][2] == [
+        ancestor_one_first_id,
+        ancestor_one_second_id,
+        ancestor_two_first_id,
+        ancestor_two_second_id,
+    ]
+    assert descendants["generations"][2] == [
+        descendant_one_first_id,
+        descendant_one_second_id,
+        descendant_two_first_id,
+        descendant_two_second_id,
+    ]
+
+
 def test_pedigree_chart_includes_ancestors_siblings_and_partner_edges(tmp_path):
     _, client = make_client(tmp_path)
     parent_one_id = add_person(client, "Parent One")

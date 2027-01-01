@@ -11,7 +11,9 @@ if (chartContainer) {
   const svgNamespace = "http://www.w3.org/2000/svg";
   const nodeWidth = 190;
   const nodeHeight = 78;
-  const horizontalGap = 44;
+  const baseHorizontalGap = 44;
+  const extraGapPerSharedAnchor = 12;
+  const maxExtraHorizontalGap = 64;
   const rowGap = 128;
   const margin = 36;
   const nodeById = new Map(chart.nodes.map((node) => [node.id, node]));
@@ -30,10 +32,69 @@ if (chartContainer) {
     rows[0] = [...left, root, ...partners, ...right];
   }
 
-  const widestRow = Math.max(1, ...rows.map((row) => row.length));
+  const childIdsByParent = new Map();
+  const parentIdsByChild = new Map();
+  chart.parentEdges.forEach(([parentId, childId]) => {
+    if (!childIdsByParent.has(parentId)) childIdsByParent.set(parentId, []);
+    if (!parentIdsByChild.has(childId)) parentIdsByChild.set(childId, []);
+    childIdsByParent.get(parentId).push(childId);
+    parentIdsByChild.get(childId).push(parentId);
+  });
+  let largestSharedAnchorGroup = 1;
+  for (let generation = 1; generation < rows.length; generation += 1) {
+    const previousPositions = new Map(
+      rows[generation - 1].map((node, index) => [node.id, index]),
+    );
+    const relatedIds = (node) =>
+      chart.direction === "ancestors"
+        ? childIdsByParent.get(node.id) || []
+        : parentIdsByChild.get(node.id) || [];
+    const sharedAnchorCounts = new Map();
+    const centerFor = (node) => {
+      const positions = relatedIds(node)
+        .map((id) => previousPositions.get(id))
+        .filter((index) => index !== undefined);
+      if (positions.length === 0) return Number.POSITIVE_INFINITY;
+      return positions.reduce((sum, index) => sum + index, 0) / positions.length;
+    };
+    const centersById = new Map(
+      rows[generation].map((node) => [node.id, centerFor(node)]),
+    );
+    rows[generation].sort((first, second) => {
+      const firstCenter = centersById.get(first.id);
+      const secondCenter = centersById.get(second.id);
+      if (firstCenter !== secondCenter) return firstCenter - secondCenter;
+      return (
+        first.name.localeCompare(second.name, undefined, { sensitivity: "base" }) ||
+        first.id - second.id
+      );
+    });
+    rows[generation].forEach((node) => {
+      const center = centersById.get(node.id);
+      if (!Number.isFinite(center)) return;
+      const key = center.toFixed(3);
+      sharedAnchorCounts.set(key, (sharedAnchorCounts.get(key) || 0) + 1);
+    });
+    sharedAnchorCounts.forEach((count) => {
+      largestSharedAnchorGroup = Math.max(largestSharedAnchorGroup, count);
+    });
+  }
+
+  const horizontalGap =
+    baseHorizontalGap +
+    Math.min(
+      maxExtraHorizontalGap,
+      Math.max(0, largestSharedAnchorGroup - 1) * extraGapPerSharedAnchor,
+    );
   const width = Math.max(
     720,
-    margin * 2 + widestRow * nodeWidth + (widestRow - 1) * horizontalGap,
+    margin * 2 +
+      Math.max(
+        ...rows.map(
+          (row) =>
+            row.length * nodeWidth + Math.max(0, row.length - 1) * horizontalGap,
+        ),
+      ),
   );
   const height =
     margin * 2 + 24 + Math.max(0, rows.length - 1) * rowGap + nodeHeight;
@@ -65,7 +126,8 @@ if (chartContainer) {
   svg.append(defs);
   const positions = new Map();
   rows.forEach((row, generation) => {
-    const rowWidth = row.length * nodeWidth + (row.length - 1) * horizontalGap;
+    const rowWidth =
+      row.length * nodeWidth + Math.max(0, row.length - 1) * horizontalGap;
     const startX = (width - rowWidth) / 2;
     const y =
       chart.direction === "ancestors"
@@ -79,6 +141,7 @@ if (chartContainer) {
     });
   });
 
+  const parentEdgesByPersonId = new Map();
   chart.parentEdges.forEach(([parentId, childId]) => {
     const parent = positions.get(parentId);
     const child = positions.get(childId);
@@ -86,12 +149,17 @@ if (chartContainer) {
     const upper = parent.y <= child.y ? parent : child;
     const lower = parent.y <= child.y ? child : parent;
     const middleY = upper.y + nodeHeight + (lower.y - upper.y - nodeHeight) / 2;
-    svg.append(
-      makeElement("path", {
-        d: `M ${upper.x + nodeWidth / 2} ${upper.y + nodeHeight} V ${middleY} H ${lower.x + nodeWidth / 2} V ${lower.y}`,
-        class: "chart-parent-edge",
-      }),
-    );
+    const edge = makeElement("path", {
+      d: `M ${upper.x + nodeWidth / 2} ${upper.y + nodeHeight} V ${middleY} H ${lower.x + nodeWidth / 2} V ${lower.y}`,
+      class: "chart-parent-edge",
+    });
+    svg.append(edge);
+    [parentId, childId].forEach((personId) => {
+      if (!parentEdgesByPersonId.has(personId)) {
+        parentEdgesByPersonId.set(personId, []);
+      }
+      parentEdgesByPersonId.get(personId).push(edge);
+    });
   });
 
   const siblingPositions = [chart.rootId, ...chart.siblings]
@@ -144,6 +212,16 @@ if (chartContainer) {
       "aria-label": `Open ${node.name} in the ${chart.direction} chart`,
       tabindex: "0",
     });
+    const updateParentEdgeHighlight = () => {
+      const isActive = anchor.matches(":hover, :focus");
+      (parentEdgesByPersonId.get(node.id) || []).forEach((edge) => {
+        edge.classList.toggle("is-highlighted", isActive);
+      });
+    };
+    anchor.addEventListener("mouseenter", updateParentEdgeHighlight);
+    anchor.addEventListener("mouseleave", updateParentEdgeHighlight);
+    anchor.addEventListener("focus", updateParentEdgeHighlight);
+    anchor.addEventListener("blur", updateParentEdgeHighlight);
     const group = makeElement("g", {
       class: `chart-person${node.id === chart.rootId ? " chart-person-root" : ""}`,
     });
