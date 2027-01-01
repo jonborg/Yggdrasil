@@ -142,11 +142,26 @@
   {% if relatives %}
   <form method="post" action="{{ url_for('main.add_relationship', person_id=person.id) }}" class="relationship-form">
     <input type="hidden" name="_csrf_token" value="{{ csrf_token() }}">
-    <label>Connect to
-      <select name="relative_id" required>
-        {% for relative in relatives %}<option value="{{ relative.id }}">{{ relative.full_name }}</option>{% endfor %}
-      </select>
-    </label>
+    <input id="relative-id" type="hidden" name="relative_id">
+    <div class="search-autocomplete">
+      <label for="relative-search">Connect to</label>
+      <input
+        id="relative-search"
+        type="text"
+        placeholder="Search people by name"
+        autocomplete="off"
+        required
+        role="combobox"
+        aria-autocomplete="list"
+        aria-expanded="false"
+        aria-controls="relative-suggestions"
+        data-suggestions-url="{{ url_for('main.person_suggestions') }}"
+        data-exclude-person-id="{{ person.id }}"
+        data-select-person="true"
+      >
+      <ul id="relative-suggestions" class="search-suggestions" role="listbox" hidden></ul>
+      <span id="relative-search-status" class="sr-only" aria-live="polite"></span>
+    </div>
     <label>Relationship
       <select name="kind">
         <option value="parent">as my parent</option>
@@ -205,4 +220,7 @@
     <button class="button button-danger" type="submit">Remove family member</button>
   </form>
 </details>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='family-list.js') }}" defer></script>
 {% endblock %}
